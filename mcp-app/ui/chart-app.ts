@@ -129,6 +129,7 @@ interface ChartPayload {
   starSystems: Array<{ name: string; polarity: string; palaceName: string; palaceBranch: number; ganzhi: string; borrowed: boolean; verdict: string; actionHint: string; source: string }>;
   atomicRules: Array<{ id: string; title: string; verdict: string; quote: string; source: string; tier: string }>;
   fullChartContext: string;
+  sidebarContext?: string;
   sancaiData?: SancaiDataLocal | null;
   sancaiSummary?: string;
   viewState: {
@@ -591,6 +592,9 @@ function renderBoard(payload: ChartPayload) {
     transitCenterHtml = `<div class="center-transit">${transit.lunarDateLabel} ${BRANCHES[transit.hourBranch]}时 · 时@${BRANCHES[transit.liuShiBranch]}</div>`;
   }
 
+  const rawName = chart.birthInfo.name?.trim();
+  const centerTitle = rawName && rawName !== '命盘' ? `${esc(rawName)} · 命盘` : '紫微斗数命盘';
+
   const centerHtml = `
     <div class="palace-center">
       <div class="center-watermark" aria-hidden="true">
@@ -599,7 +603,7 @@ function renderBoard(payload: ChartPayload) {
           <path d="M12 1.5A10.5 10.5 0 0 1 12 22.5a5.25 5.25 0 0 1 0-10.5 5.25 5.25 0 0 0 0-10.5Z" fill="currentColor" />
         </svg>
       </div>
-      <div class="center-title">${chart.birthInfo.name ? `${esc(chart.birthInfo.name)} · 命盘` : '紫微斗数命盘'}</div>
+      <div class="center-title">${centerTitle}</div>
       <div class="center-meta">${yinYang}${genderLabel} · ${STEMS[chart.lunarInfo.yearStem]}${BRANCHES[chart.lunarInfo.yearBranch]}年 · ${esc(chart.wuxingJuName)}</div>
       <div class="center-axes">
         <span>命宫 <strong style="color:var(--seal)">${BRANCHES[chart.mingGongBranch]}</strong></span>
@@ -726,12 +730,65 @@ function renderDiagnosis(payload: ChartPayload) {
   }
 }
 
+const PALACE_PROMPT_HOOKS: Record<string, string> = {
+  命宫: '拆穿外在人设与福疾骨子反差、最值钱天赋武器及致命性格死穴',
+  兄弟宫: '看手足助力、熟人借贷合伙分账红线及近亲现金往来避坑',
+  夫妻宫: '拍板宜早婚或晚婚、动婚窗口、配偶画像、高频摩擦场景与保婚铁律',
+  子女宫: '看子嗣缘与下属团队掌控力、晚辈或合作带队时的责任与破财风险',
+  财帛宫: '定性主财引擎（正财/专业溢价/商战/资产）、最具体漏财漏洞与绝不能碰的财路',
+  疾厄宫: '锁死 1–2 个具体脏腑系统、性格作息诱因、煞忌重逢限年与体检排查方向',
+  迁移宫: '定性外地或本地发展优先级、外出变动契机、社交人设真伪及出行避险',
+  交友宫: '分清真贵人 vs 耗神损友，严防面子请客、担保连累或非分合伙',
+  官禄宫: '强制排序「大平台打工 / 一技深耕 / 创业掌权」首选>次选>排除，含近两步大限进退',
+  田宅宫: '拍板置业窗口、避开期房产权烂尾与家人房产债务坑，给具体阳宅厨厕与方位避忌',
+  福德宫: '剖开夜深独处时的真实执念、精神内耗源头、情绪自救招与中晚年福分去向',
+  父母宫: '看双亲缘分与助力、早年家境验盘，以及签约、证件、考学与上司沟通的文书坑',
+};
+
+function buildPalaceAskPrompt(palaceName: string, ganzhi: string, starSummary: string): string {
+  const hook = PALACE_PROMPT_HOOKS[palaceName] ?? '给核心定性、具体避坑场景与可执行破局行动';
+  return `请依《天纪·天机道》铁口直断【${palaceName}[${ganzhi}]】（${starSummary}），结合三方四正、夹宫与三层四化，重点直断：${hook}。`;
+}
+
+function buildTopicPrompt(topic: string, payload: ChartPayload | null): string {
+  if (topic === '全盘') {
+    return '请依《天纪·天机道》并严格按 AGENTS.md 结构做全盘直断：先用前事体质校准，再明确事业财运「首选 > 次选 > 排除」及紧接下一大限风险（禁用空洞套话）。';
+  }
+  if (topic === '感情婚姻') {
+    return '请依《天纪·天机道》直断【感情婚姻】：拍板早婚或晚婚、动婚/变动大限、配偶画像与最易爆雷的摩擦场景，给保婚姻硬规矩。';
+  }
+  if (topic === '事业官禄') {
+    return '请依《天纪·天机道》直断【事业官禄】：在「大平台打工 / 专业技术深耕 / 创业掌权」中排定首选 > 次选 > 排除，定适配岗位与近两步大限进退节奏。';
+  }
+  if (topic === '财运置产') {
+    return '请依《天纪·天机道》直断【财运与置产】：定性主财引擎、最具体漏财破财漏洞与绝不能碰的财路；田宅看置业窗口、产权坑与起势财限。';
+  }
+  if (topic === '健康疾厄') {
+    return '请依《天纪·天机道》直断【健康疾厄】：锁死 1–2 个具体脏腑系统及性格作息诱因，点明煞忌重逢限年、体检排查方向与可执行调理防线。';
+  }
+  if (topic === '流年运势') {
+    const view = payload?.viewState.view ?? 'mingpan';
+    const tr = payload?.transit;
+    let windowTag = `${tr?.lunarYear ?? new Date().getFullYear()}流年`;
+    if (tr && view === 'liuyue') windowTag = `${tr.lunarYear}年${formatLunarMonth(tr.lunarMonth, tr.isLeapMonth)}流月`;
+    else if (tr && view === 'liuri') windowTag = `${tr.solarDate}(${tr.lunarDateLabel})流日`;
+    else if (tr && view === 'liushi') windowTag = `${tr.solarDate} ${BRANCHES[tr.hourBranch]}时流时`;
+    else if (view === 'daxian' && payload) {
+      const dx = payload.chart.daXians[payload.chart.currentDaXianIndex];
+      if (dx) windowTag = `当前大限(${dx.startAge}~${dx.endAge}岁·${dx.palaceName})`;
+    }
+    return `请依《天纪·天机道》直断【${windowTag}】：结合斗君/叠化直接拍板该攻还是该守，点清机会窗口、最易翻车月份或事件及止损防线。`;
+  }
+  return `请依《天纪·天机道》直断【${topic}】：直接拍板路线排序、起落年份与大限、具体踩坑场景及可执行防线。`;
+}
+
 function formatActiveBirthSummary(): string {
   const payload = state.payload;
   if (!payload) return '';
   const b = payload.chart.birthInfo;
   const genderLabel = b.gender === 'male' ? '男' : '女';
-  return `${b.name || '命主'} · 公历 ${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子时)' : ''} ${genderLabel}（${payload.chart.wuxingJuName}）`;
+  const label = b.name?.trim() && b.name.trim() !== '命盘' ? b.name.trim() : '命主';
+  return `${label} · 公历 ${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子时)' : ''} ${genderLabel}（${payload.chart.wuxingJuName}）`;
 }
 
 async function syncFullModelContext(focus?: FocusItem, extraContext?: string) {
@@ -741,8 +798,9 @@ async function syncFullModelContext(focus?: FocusItem, extraContext?: string) {
   const caps = app.getHostCapabilities();
   if (!caps?.updateModelContext) return;
 
+  const chartContextText = payload.sidebarContext || payload.fullChartContext;
   const blocks = [
-    `【当前侧边栏活跃命盘 · 完整确定性档案】\n${payload.fullChartContext}`,
+    `【当前侧边栏活跃命盘 · 确定性档案】\n${chartContextText}`,
     payload.sancaiSummary ? `【当前命盘三才「人·地」档案】\n${payload.sancaiSummary}` : '',
     focus ? `【当前界面焦点】${focus.contextText}` : '',
     extraContext ? `【附加合参上下文】\n${extraContext}` : '',
@@ -767,7 +825,7 @@ async function dispatchAiPrompt(
   const isExtreme = opts?.extreme ?? (state.aiMode === 'extreme');
   const birthTag = `【当前侧边栏活跃命盘】${formatActiveBirthSummary()}\n`;
   const extremeHeader = isExtreme
-    ? '【🔥 极限模式】请严格按 `.agents/skills/ziwei-master/SKILL.md` 的极限模式执行：调用 `ziwei_build_dossier` 拉齐全量底稿与多年时间轴 → 并行派出 3 路 `research` 子智能体（格局星系与骨子 / 三层叠化与大限流年 / 原典真源与三才破局）→ 主脑统合拍板 → 先过 `ziwei_audit_draft` 0-token 审计，再派 1 路独立红队子智能体挑刺复核后输出最终精批。\n\n'
+    ? '【🔥 极限模式】严格按 `.agents/skills/ziwei-master/SKILL.md` 第 4 节执行（`ziwei_build_dossier` + 3 路 `research` 并行深挖 + `ziwei_audit_draft` 与独立红队复核）。\n'
     : '';
   const finalPrompt = `${birthTag}${extremeHeader}${promptBody}`;
 
@@ -838,8 +896,8 @@ async function handlePalaceClick(branch: number) {
     branch,
     title: `${palace.name} [${ganzhi}]`,
     subtitle: `主星：${starSummary}${palace.daXianAge ? ` · 大限 ${palace.daXianAge[0]}–${palace.daXianAge[1]}岁` : ''}`,
-    contextText: `用户正在查看【${palace.name}[${ganzhi}]】，主星：${starSummary}，三方四正地支：${getSanFang(branch).map(b => BRANCHES[b]).join('、')}。`,
-    askPrompt: `请结合当前命盘的三方四正、邻宫夹拱与三层四化叠宫，依《天纪·天机道》铁口直断【${palace.name}[${ganzhi}]】（${starSummary}），给出核心定性、避坑雷区与可执行破局行动。`,
+    contextText: `【${palace.name}[${ganzhi}]】${starSummary} | 三方:${getSanFang(branch).map(b => BRANCHES[b]).join('·')}`,
+    askPrompt: buildPalaceAskPrompt(palace.name, ganzhi, starSummary),
   };
 
   showInspector(
@@ -915,6 +973,16 @@ async function handlePalaceClick(branch: number) {
         <div>${esc(insp.zangFu)}</div>
       </div>
     `;
+
+    const dxNote = insp.daXianRating
+      ? ` | ${insp.daXianRating.startAge}-${insp.daXianRating.endAge}限:${insp.daXianRating.verdict}(${insp.daXianRating.score}分)`
+      : '';
+    const clampNote = insp.clampings.length > 0
+      ? ` | 夹:${insp.clampings.map(c => c.flankName).join('/')}`
+      : '';
+    const compactFocus = `【${palace.name}[${ganzhi}]】${starSummary}${dxNote}${clampNote}`;
+    focus.contextText = compactFocus.length > 90 ? `${compactFocus.slice(0, 89)}…` : compactFocus;
+    void syncFullModelContext(focus);
   } catch (err) {
     $('inspector-body').innerHTML = `<div class="insp-block">加载宫位详情失败：${esc(err instanceof Error ? err.message : String(err))}</div>`;
   }
@@ -1422,15 +1490,7 @@ function wireDomEvents() {
   });
 
   $('btn-send-ai').addEventListener('click', async () => {
-    if (state.selectedTopic === '全盘') {
-      await dispatchAiPrompt(
-        '请依《天纪·天机道》并严格按 AGENTS.md 7 段铁口直断结构（一句话结论 / 核心判断 / 命盘依据与逐层拆解 / 大限与流年节奏 / 避坑雷区 / 破局行动 / 校准与追问），为当前全盘做完整总览定性：先用前事体质校准，再明确事业与财运路线排序（首选 > 次选 > 绝对排除）及紧接下一大限风险。',
-      );
-      return;
-    }
-    await dispatchAiPrompt(
-      `请依《天纪·天机道》专项铁口直断本命盘的【${state.selectedTopic}】：直接拍板路线排序、起落年份与大限、具体踩坑场景及可执行防线（禁用任何空洞套话）。`,
-    );
+    await dispatchAiPrompt(buildTopicPrompt(state.selectedTopic, state.payload));
   });
 
   $('btn-close-inspector').addEventListener('click', () => {

@@ -146,6 +146,11 @@ test('mcp-app build produces CSP-compliant single-file chart.html < 500 KB and s
   assert.equal(html.includes('极限会诊'), false, 'chart.html should not contain 极限会诊');
   assert.match(html, /普通/);
   assert.match(html, /🔥 极限/);
+  const decodedHtml = html.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
+    String.fromCodePoint(Number.parseInt(hex, 16)),
+  );
+  assert.match(decodedHtml, /拍板宜早婚或晚婚/);
+  assert.match(decodedHtml, /紫微斗数命盘/);
 });
 
 test('stdio MCP server works from /tmp cwd across initialize, resources, tools, and persistence', async () => {
@@ -241,6 +246,17 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
     assert.equal(emptySc.isDefaultSample, true);
     assert.equal(typeof emptySc.fullChartContext, 'string');
     assert.match(String(emptySc.fullChartContext), /【十二宫完整星曜档案】/);
+    const fullCtxStr = String(emptySc.fullChartContext);
+    const leanCtxStr = String(emptySc.sidebarContext ?? '');
+    assert.ok(leanCtxStr.length > 0, 'sidebarContext should be populated');
+    for (const keyPalace of ['命宫', '夫妻宫', '官禄宫', '财帛宫']) {
+      assert.ok(leanCtxStr.includes(keyPalace), `sidebarContext missing ${keyPalace}`);
+    }
+    assert.equal(leanCtxStr.includes('【程序预检格局'), false, 'sidebarContext omits duplicate pattern block');
+    assert.ok(
+      leanCtxStr.length < fullCtxStr.length * 0.75,
+      `sidebarContext (${leanCtxStr.length}) should be < 75% of fullChartContext (${fullCtxStr.length})`,
+    );
     const emptyScBytes = Buffer.byteLength(JSON.stringify(emptySc), 'utf8');
     assert.ok(emptyScBytes < 250 * 1024, `structuredContent (${emptyScBytes} B) must be < 250 KB`);
     const emptyText = ((emptyCall.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ?? '';

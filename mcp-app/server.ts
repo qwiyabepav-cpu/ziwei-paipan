@@ -27,12 +27,13 @@ import {
   type FamilyTrait,
   type PersonalityTrait,
 } from '../lib/ziwei/birth-hour-finder';
-import { BRANCHES, STEMS } from '../lib/ziwei/constants';
+import { BRANCHES, SI_HUA_TABLE, STEMS } from '../lib/ziwei/constants';
 import { buildChartContext, type ChartViewMode } from '../lib/ziwei/context';
 import {
   analyzeChartDeep,
   buildMultiYearTransitTimeline,
   formatMasterDiagnosis,
+  type MasterDiagnosis,
 } from '../lib/ziwei/inference-engine';
 import {
   formatKnowledgeForPrompt,
@@ -59,8 +60,8 @@ import {
   formatSynastryDiagnosis,
   type SynastryRelation,
 } from '../lib/ziwei/synastry';
-import { computeTransitInfo, type TimeView } from '../lib/ziwei/transit';
-import type { BirthInfo, Palace, ZiweiChart } from '../lib/ziwei/types';
+import { computeTransitInfo, formatLunarMonth, type TimeView, type TransitInfo } from '../lib/ziwei/transit';
+import type { BirthInfo, Palace, Star, ZiweiChart } from '../lib/ziwei/types';
 
 export const CHART_RESOURCE_URI = 'ui://ziwei/chart.html';
 
@@ -420,6 +421,153 @@ function normalizeBirthInfo(
   };
 }
 
+const SI_HUA_LABELS = ['禄', '权', '科', '忌'] as const;
+
+function fmtStarShort(s: Star, withBright = true): string {
+  const br = withBright && s.brightnessRaw ? `(${s.brightnessRaw})` : '';
+  const sh = s.siHua ? `[化${s.siHua}]` : '';
+  return `${s.name}${br}${sh}`;
+}
+
+function fmtStarListShort(stars: Star[], empty: string, withBright = true): string {
+  return stars.length > 0 ? stars.map(s => fmtStarShort(s, withBright)).join(' ') : empty;
+}
+
+function fmtSiHuaLine(stem: number, prefix: string, palaces: Palace[]): string {
+  const stars = SI_HUA_TABLE[stem];
+  if (!stars) return '无';
+  return stars
+    .map((name, i) => {
+      const target = palaces.find(p => p.stars.some(s => s.name === name));
+      const loc = target ? `${target.name}[${STEMS[target.stem]}${BRANCHES[target.branch]}]` : '?';
+      return `${prefix}${SI_HUA_LABELS[i]}:${name}→${loc}`;
+    })
+    .join(' | ');
+}
+
+function buildLeanSidebarContext(
+  chart: ZiweiChart,
+  viewState: ViewState,
+  transit: TransitInfo,
+  diag: MasterDiagnosis,
+): string {
+  const { birthInfo, lunarInfo, mingGongBranch, shenGongBranch, wuxingJuName, palaces, daXians, currentDaXianIndex, currentAge } = chart;
+  const byBranch = new Map<number, Palace>(palaces.map(p => [p.branch, p]));
+  const gz = (p: Palace) => `${STEMS[p.stem]}${BRANCHES[p.branch]}`;
+  const mingP = byBranch.get(mingGongBranch);
+  const shenP = byBranch.get(shenGongBranch);
+  const curDx = currentDaXianIndex >= 0 ? daXians[currentDaXianIndex] : undefined;
+  const dxP = curDx ? byBranch.get(curDx.palaceBranch) : undefined;
+
+  const yinYang = lunarInfo.yearStem % 2 === 0 ? '阳' : '阴';
+  const genderLabel = birthInfo.gender === 'male' ? '男' : '女';
+  const displayName = birthInfo.name?.trim() && birthInfo.name.trim() !== '命盘' ? birthInfo.name.trim() : '命主';
+
+  const mingMajors = mingP ? fmtStarListShort(mingP.stars.filter(s => s.type === 'major'), '空宫') : '空宫';
+  const shenMajors = shenP ? fmtStarListShort(shenP.stars.filter(s => s.type === 'major'), '空宫') : '空宫';
+  const curDxText = curDx
+    ? `${curDx.startAge}~${curDx.endAge}岁·${curDx.palaceName}[${dxP ? gz(dxP) : ''}]`
+    : `童限(首限${daXians[0]?.startAge ?? '?'}岁起)`;
+
+  const viewLabelMap: Record<TimeView, string> = {
+    mingpan: '本命盘',
+    daxian: curDx ? `大限(${curDx.startAge}~${curDx.endAge}岁·${curDx.palaceName})` : '大限',
+    liunian: `${transit.lunarYear}流年`,
+    liuyue: `${transit.lunarYear}·${formatLunarMonth(transit.lunarMonth, transit.isLeapMonth)}流月`,
+    liuri: `${transit.solarDate}(${transit.lunarDateLabel})流日`,
+    liushi: `${transit.solarDate} ${BRANCHES[transit.hourBranch]}时流时`,
+  };
+
+  const timeLines: string[] = [
+    `生年四化(${STEMS[lunarInfo.yearStem]}干): ${fmtSiHuaLine(lunarInfo.yearStem, '命', palaces)}`,
+    `当前视图:${viewLabelMap[viewState.view]} | 大限四化(${dxP ? `${STEMS[dxP.stem]}干` : '无'}): ${dxP ? fmtSiHuaLine(dxP.stem, '限', palaces) : '未起运'}`,
+    `流年(${transit.lunarYear} ${STEMS[transit.yearStem]}${BRANCHES[transit.yearBranch]}): 命@${byBranch.get(transit.liuNianBranch)?.name ?? ''}[${BRANCHES[transit.liuNianBranch]}] 斗君@${byBranch.get(transit.annualDouJunBranch)?.name ?? ''}[${BRANCHES[transit.annualDouJunBranch]}] | 年四化: ${fmtSiHuaLine(transit.yearStem, '年', palaces)}`,
+  ];
+  if (viewState.view === 'liuyue' || viewState.view === 'liuri' || viewState.view === 'liushi') {
+    timeLines.push(`流月(${formatLunarMonth(transit.lunarMonth, transit.isLeapMonth)}): 命@${byBranch.get(transit.liuYueBranch)?.name ?? ''}[${BRANCHES[transit.liuYueBranch]}]`);
+  }
+  if (viewState.view === 'liuri' || viewState.view === 'liushi') {
+    timeLines.push(`流日(${transit.lunarDateLabel}): 命@${byBranch.get(transit.liuRiBranch)?.name ?? ''}[${BRANCHES[transit.liuRiBranch]}] | 日干四化参考(${STEMS[transit.dayStem]}): ${fmtSiHuaLine(transit.dayStem, '日', palaces)}`);
+  }
+  if (viewState.view === 'liushi') {
+    timeLines.push(`流时(${BRANCHES[transit.hourBranch]}时): 命@${byBranch.get(transit.liuShiBranch)?.name ?? ''}[${BRANCHES[transit.liuShiBranch]}] | 时干四化参考(${STEMS[transit.hourStem]}): ${fmtSiHuaLine(transit.hourStem, '时', palaces)}`);
+  }
+
+  const palaceLines = palaces.map(p => {
+    const tags = `${p.isMingGong ? '[命]' : ''}${p.isShenGong ? '[身]' : ''}`;
+    const cs = p.changSheng ? `·${p.changSheng}` : '';
+    const opp = byBranch.get((p.branch + 6) % 12);
+    const oppMaj = opp ? fmtStarListShort(opp.stars.filter(s => s.type === 'major'), '对宫无主星') : '无';
+    const maj = fmtStarListShort(p.stars.filter(s => s.type === 'major'), `空(借${opp?.name ?? ''}:${oppMaj})`);
+    const lck = fmtStarListShort(p.stars.filter(s => s.type === 'lucky'), '无');
+    const sha = fmtStarListShort(p.stars.filter(s => s.type === 'sha'), '无');
+    const min = fmtStarListShort(p.stars.filter(s => s.type === 'minor'), '无', false);
+    const dx = p.daXianAge ? `${p.daXianAge[0]}~${p.daXianAge[1]}岁` : '—';
+    return `${p.name}${tags}[${gz(p)}${cs}] | 主:${maj} | 吉:${lck} | 煞:${sha} | 杂:${min} | 限:${dx}${p.isCurrentDaXian ? '(当前)' : ''}`;
+  });
+
+  const diagLines: string[] = [];
+  diagLines.push(
+    diag.clampings.length > 0
+      ? `夹宫: ${diag.clampings.map(c => `[${c.polarity === 'sha' ? '凶' : '吉'}·${c.flankName}]${c.palaceLabel}:${c.detail}`).join('；')}`
+      : '夹宫: 无显著双星夹拱',
+  );
+  diagLines.push(
+    diag.sihuaOverlays.length > 0
+      ? `三层叠化: ${diag.sihuaOverlays.map(o => `[${o.kind}·${o.title}]${o.detail}`).join('；')}`
+      : '三层叠化: 本/限/年分散未叠冲',
+  );
+  diagLines.push(
+    diag.patternAudits.length > 0
+      ? `格局审计: ${diag.patternAudits.map(p => `[${p.status}]${p.name}(${p.palaces.join('、')}):${p.detail}`).join('；')}`
+      : '格局审计: 无特殊预设格，直取三方四正主星四化',
+  );
+
+  const fmtDx = (d: typeof diag.daXianTimeline[number]) =>
+    `${d.startAge}~${d.endAge}岁${d.ganzhi}${d.palaceName}(${d.verdict}/${d.score}分:${d.reasons.join('、') || '平稳'})`;
+  const cur = diag.daXianTimeline.find(d => d.isCurrent);
+  const dxParts: string[] = [];
+  if (diag.bestDaXians.length > 0) dxParts.push(`最起势:${diag.bestDaXians.map(fmtDx).join(' / ')}`);
+  if (diag.riskiestDaXians.length > 0) dxParts.push(`最高危:${diag.riskiestDaXians.map(fmtDx).join(' / ')}`);
+  if (cur) {
+    if (cur.index > 0) dxParts.push(`上步:${fmtDx(diag.daXianTimeline[cur.index - 1])}`);
+    dxParts.push(`当前:${fmtDx(cur)}`);
+    if (cur.index + 1 < diag.daXianTimeline.length) {
+      dxParts.push(`下一限(必防):${fmtDx(diag.daXianTimeline[cur.index + 1])}`);
+    }
+  } else if (diag.daXianTimeline.length > 0) {
+    dxParts.push(`首限:${fmtDx(diag.daXianTimeline[0])}`);
+  }
+  diagLines.push(`关键大限:\n  ${dxParts.join('\n  ')}`);
+  diagLines.push(`人设反差: 外显「${diag.personaContrast.outerMask}」 | 内执「${diag.personaContrast.innerCore}」 | 撕裂「${diag.personaContrast.tearPoint}」`);
+  if (diag.calibrationClues.length > 0) {
+    diagLines.push(`验盘线索: ${diag.calibrationClues.join('；')}`);
+  }
+  if (diag.hardJudgments.length > 0) {
+    diagLines.push(`核心断语:\n  ${diag.hardJudgments.map(j => `[${j.tag}] ${j.verdict}`).join('\n  ')}`);
+  }
+  if (diag.starSystemVerdicts && diag.starSystemVerdicts.length > 0) {
+    const sysTop = diag.starSystemVerdicts.slice(0, 5).map(m => {
+      const pol = m.polarity === 'warning' ? '警' : m.polarity === 'auspicious' ? '吉' : '中';
+      return `[${pol}·${m.name}]${m.palaceName}[${m.ganzhi}]${m.borrowed ? '(借)' : ''}:${m.verdict}(${m.source})`;
+    });
+    diagLines.push(`星系专条(Top5):\n  ${sysTop.join('\n  ')}`);
+  }
+
+  return [
+    '【命主与四化】',
+    `${displayName} | ${yinYang}${genderLabel} | 公历${birthInfo.year}-${String(birthInfo.month).padStart(2, '0')}-${String(birthInfo.day).padStart(2, '0')} ${BRANCHES[birthInfo.hour]}时${birthInfo.isLateZi ? '(晚子)' : ''} | 农历${lunarInfo.lunarYear}年${lunarInfo.isLeapMonth ? '闰' : ''}${lunarInfo.lunarMonth}月${lunarInfo.lunarDay}日(${STEMS[lunarInfo.yearStem]}${BRANCHES[lunarInfo.yearBranch]}年) | ${wuxingJuName} | 虚岁${currentAge}`,
+    `命宫:${BRANCHES[mingGongBranch]}[${mingP ? gz(mingP) : ''}](${mingMajors}) | 身宫:${BRANCHES[shenGongBranch]}[${shenP ? `${shenP.name}·${gz(shenP)}` : ''}](${shenMajors}) | 当前大限:${curDxText}`,
+    ...timeLines,
+    '',
+    '【十二宫完整星曜】',
+    ...palaceLines,
+    '',
+    '【宗师精要】',
+    ...diagLines,
+  ].join('\n');
+}
+
 function buildCompactChartPayload(
   birthInfo: BirthInfo,
   viewInput: Partial<ViewState> | undefined,
@@ -484,6 +632,7 @@ function buildCompactChartPayload(
     liuriDate: viewState.liuriDate,
     liushiHour: viewState.liushiHour,
   });
+  const sidebarContext = buildLeanSidebarContext(chart, viewState, transit, diag);
 
   const { webProfiles, webSancaiByChartKey } = readWebProfilesFromSqlite();
   const cKey = makeChartKey(birthInfo);
@@ -523,6 +672,7 @@ function buildCompactChartPayload(
     starSystems,
     atomicRules,
     fullChartContext,
+    sidebarContext,
     sancaiData,
     sancaiSummary,
     viewState,
