@@ -1,0 +1,370 @@
+diff --git i/components/ChatPanel.tsx w/components/ChatPanel.tsx
+index 615c6fd..608f3f3 100644
+--- i/components/ChatPanel.tsx
++++ w/components/ChatPanel.tsx
+@@ -2,10 +2,13 @@
+ import { useState, useRef, useEffect } from 'react';
+ import { motion, AnimatePresence } from 'framer-motion';
+ import type { ZiweiChart } from '@/lib/ziwei/types';
++import { readInterpretDeltas, normalizeInterpretError } from '@/lib/interpret/client-stream';
+ 
+ interface Message {
+   role: 'user' | 'assistant';
+   content: string;
++  error?: boolean; // classified failure notice — excluded from request history
++  retryable?: boolean;
+ }
+ 
+ interface ChatPanelProps {
+@@ -25,6 +28,8 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
+   const [messages, setMessages] = useState<Message[]>([]);
+   const [input, setInput] = useState('');
+   const [loading, setLoading] = useState(false);
++  const loadingRef = useRef(false);
++  const lastRequestRef = useRef<{ role: 'user' | 'assistant'; content: string }[] | null>(null);
+   const scrollRef = useRef<HTMLDivElement>(null);
+ 
+   useEffect(() => {
+@@ -33,63 +38,77 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
+     }
+   }, [messages]);
+ 
+-  const sendMessage = async (text: string) => {
+-    if (!text.trim() || loading) return;
+-    const userMsg: Message = { role: 'user', content: text };
+-    setMessages(prev => [...prev, userMsg]);
+-    setInput('');
++  const streamResponse = async (apiMessages: { role: 'user' | 'assistant'; content: string }[]) => {
++    loadingRef.current = true;
+     setLoading(true);
++    let assistantText = '';
++    let hasAssistantBubble = false;
+ 
+     try {
+       const res = await fetch('/api/interpret', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ chart, messages: [...messages, userMsg] }),
++        body: JSON.stringify({ chart, messages: apiMessages }),
+       });
+ 
+-      if (res.status === 404) throw new Error('api-missing');
+-      if (!res.ok) throw new Error('请求失败');
+-      if (!res.body) throw new Error('无响应流');
+-
+-      const reader = res.body.getReader();
+-      const decoder = new TextDecoder();
+-      let assistantText = '';
+-
+-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+-
+-      while (true) {
+-        const { done, value } = await reader.read();
+-        if (done) break;
+-        const chunk = decoder.decode(value, { stream: true });
+-        const lines = chunk.split('\n');
+-        for (const line of lines) {
+-          if (line.startsWith('data: ')) {
+-            const data = line.slice(6);
+-            if (data === '[DONE]') break;
+-            try {
+-              const parsed = JSON.parse(data);
+-              const delta = parsed.delta?.text ?? '';
+-              assistantText += delta;
+-              setMessages(prev => {
+-                const updated = [...prev];
+-                updated[updated.length - 1] = { role: 'assistant', content: assistantText };
+-                return updated;
+-              });
+-            } catch { /* skip */ }
+-          }
++      for await (const delta of readInterpretDeltas(res)) {
++        if (!hasAssistantBubble) {
++          hasAssistantBubble = true;
++          setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+         }
++        assistantText += delta;
++        setMessages(prev => {
++          const updated = [...prev];
++          updated[updated.length - 1] = { role: 'assistant', content: assistantText };
++          return updated;
++        });
++      }
++
++      if (!hasAssistantBubble) {
++        setMessages(prev => [...prev, {
++          role: 'assistant',
++          content: 'AI 服务未返回内容，请重试。',
++          error: true,
++          retryable: true,
++        }]);
+       }
+     } catch (e) {
+-      const missing = e instanceof Error && e.message === 'api-missing';
+-      setMessages(prev => [...prev, {
++      const info = normalizeInterpretError(e);
++      const notice: Message = {
+         role: 'assistant',
+-        content: missing ? '开源版不含 AI 解读接口（/api/interpret），需要你自己实现后才能用，详见 README「快速开始」。排盘本身不需要任何 API Key。' : '解读失败，请检查API配置或稍后重试。',
+-      }]);
++        content: info.message,
++        error: true,
++        retryable: info.retryable,
++      };
++      // 流中途失败：用错误气泡替换掉半截回答，重试后不会出现两份内容
++      setMessages(prev => (hasAssistantBubble ? [...prev.slice(0, -1), notice] : [...prev, notice]));
+     } finally {
+       setLoading(false);
++      loadingRef.current = false;
+     }
+   };
+ 
++  /** 失败后原样重发上一次请求；错误气泡会被替换掉 */
++  const retryLast = () => {
++    if (loadingRef.current || !lastRequestRef.current) return;
++    const apiMessages = lastRequestRef.current;
++    setMessages(prev => prev.filter(m => !m.error));
++    void streamResponse(apiMessages);
++  };
++
++  const sendMessage = (text: string) => {
++    if (!text.trim() || loadingRef.current) return;
++    const userMsg: Message = { role: 'user', content: text };
++    const apiMessages = [...messages, userMsg]
++      .filter(m => !m.error)
++      .map(m => ({ role: m.role, content: m.content }));
++    lastRequestRef.current = apiMessages;
++
++    setMessages(prev => [...prev, userMsg]);
++    setInput('');
++    void streamResponse(apiMessages);
++  };
++
+   return (
+     <div className="flex flex-col h-full rounded-xl overflow-hidden card-glass">
+       {/* 标题 */}
+@@ -130,15 +149,29 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
+                   color: 'var(--t-text)',
+                 }}
+               >
+-                {msg.role === 'assistant' && (
++                {msg.role === 'assistant' && !msg.error && (
+                   <div className="text-[10px] mb-1" style={{ color: 'var(--t-faint)' }}>命理师 ·</div>
+                 )}
+                 <div className="whitespace-pre-wrap text-xs leading-relaxed">
+                   {msg.content}
+-                  {loading && i === messages.length - 1 && msg.role === 'assistant' && (
++                  {loading && i === messages.length - 1 && msg.role === 'assistant' && !msg.error && (
+                     <span className="inline-block w-1.5 h-3 ml-0.5 animate-pulse" style={{ background: 'var(--t-gold)', opacity: 0.6 }} />
+                   )}
+                 </div>
++                {msg.error && msg.retryable && (
++                  <button
++                    onClick={retryLast}
++                    disabled={loading}
++                    className="mt-2 px-2.5 py-1 rounded-md text-[10px] font-medium transition-all disabled:opacity-30"
++                    style={{
++                      background: 'rgba(212,168,67,0.15)',
++                      border: '1px solid rgba(212,168,67,0.3)',
++                      color: 'var(--t-gold)',
++                    }}
++                  >
++                    重试
++                  </button>
++                )}
+               </div>
+             </motion.div>
+           ))}
+diff --git i/components/InsightPanel.tsx w/components/InsightPanel.tsx
+index d6bf2dc..d5c3cf3 100644
+--- i/components/InsightPanel.tsx
++++ w/components/InsightPanel.tsx
+@@ -3,11 +3,14 @@ import { useState, useRef, useEffect } from 'react';
+ import { motion, AnimatePresence } from 'framer-motion';
+ import type { ZiweiChart, Palace } from '@/lib/ziwei/types';
+ import type { TimeView } from './TimeNav';
++import { readInterpretDeltas, normalizeInterpretError } from '@/lib/interpret/client-stream';
+ 
+ interface Message {
+   role: 'user' | 'assistant';
+   content: string;
+   hidden?: boolean; // don't show user bubble for auto/topic messages
++  error?: boolean; // failure notice, not model output — excluded from request history
++  retryable?: boolean;
+ }
+ 
+ interface SelectedSiHua {
+@@ -189,14 +192,16 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
+   const [activeTopic, setActiveTopic] = useState<string>('overview');
+   const messagesRef = useRef<Message[]>([]); // always-current copy for closures
+   const loadingRef = useRef(false);
++  const lastRequestRef = useRef<{ role: 'user' | 'assistant'; content: string }[] | null>(null);
+   const autoLoaded = useRef(false);
+   const lastPalaceBranch = useRef<number | undefined>(undefined);
+   const lastSiHuaKey = useRef<string | undefined>(undefined);
+   const scrollRef = useRef<HTMLDivElement>(null);
+ 
+   // Keep refs in sync
++  // loadingRef 由 streamResponse 直接维护（同步置位/复位），不再从 loading state 回灌：
++  // 回灌会让 "setLoading(false) 后立刻重试" 的 effect 把新请求的 ref 覆写成 false。
+   useEffect(() => { messagesRef.current = messages; }, [messages]);
+-  useEffect(() => { loadingRef.current = loading; }, [loading]);
+ 
+   // Auto-scroll
+   useEffect(() => {
+@@ -275,65 +280,77 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，
+   }, [selectedSiHua]); // eslint-disable-line react-hooks/exhaustive-deps
+ 
+   const streamResponse = async (apiMessages: { role: 'user' | 'assistant'; content: string }[]) => {
++    loadingRef.current = true;
++    setLoading(true);
++    let assistantText = '';
++    let hasAssistantBubble = false;
++
+     try {
+       const res = await fetch('/api/interpret', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ chart, messages: apiMessages }),
+       });
+-      if (res.status === 404) throw new Error('api-missing');
+-      if (!res.ok) throw new Error('请求失败');
+-      if (!res.body) throw new Error('无响应流');
+ 
+-      const reader = res.body.getReader();
+-      const decoder = new TextDecoder();
+-      let assistantText = '';
+-
+-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+-
+-      while (true) {
+-        const { done, value } = await reader.read();
+-        if (done) break;
+-        const chunk = decoder.decode(value, { stream: true });
+-        for (const line of chunk.split('\n')) {
+-          if (!line.startsWith('data: ')) continue;
+-          const data = line.slice(6);
+-          if (data === '[DONE]') break;
+-          try {
+-            const delta = JSON.parse(data).delta?.text ?? '';
+-            assistantText += delta;
+-            setMessages(prev => {
+-              const updated = [...prev];
+-              updated[updated.length - 1] = { role: 'assistant', content: assistantText };
+-              return updated;
+-            });
+-          } catch { /* skip */ }
++      // 错误分类在共享模块里完成：404/503/502/400 各有独立文案
++      for await (const delta of readInterpretDeltas(res)) {
++        if (!hasAssistantBubble) {
++          hasAssistantBubble = true;
++          setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+         }
++        assistantText += delta;
++        setMessages(prev => {
++          const updated = [...prev];
++          updated[updated.length - 1] = { role: 'assistant', content: assistantText };
++          return updated;
++        });
++      }
++
++      if (!hasAssistantBubble) {
++        setMessages(prev => [...prev, {
++          role: 'assistant',
++          content: 'AI 服务未返回内容，请重试。',
++          error: true,
++          retryable: true,
++        }]);
+       }
+     } catch (e) {
+-      const missing = e instanceof Error && e.message === 'api-missing';
+-      setMessages(prev => [...prev, { role: 'assistant', content: missing ? '开源版不含 AI 解读接口（/api/interpret），需要你自己实现后才能用，详见 README「快速开始」。排盘本身不需要任何 API Key。' : '解读失败，请稍后重试。' }]);
++      const info = normalizeInterpretError(e);
++      const notice: Message = {
++        role: 'assistant',
++        content: info.message,
++        error: true,
++        retryable: info.retryable,
++      };
++      // 流中途失败：用错误气泡替换掉半截回答，重试后不会出现两份内容
++      setMessages(prev => (hasAssistantBubble ? [...prev.slice(0, -1), notice] : [...prev, notice]));
+     } finally {
+       setLoading(false);
+       loadingRef.current = false;
+     }
+   };
+ 
++  /** 失败后原样重发上一次请求；错误气泡会被替换掉 */
++  const retryLast = () => {
++    if (loadingRef.current || !lastRequestRef.current) return;
++    const apiMessages = lastRequestRef.current;
++    setMessages(prev => prev.filter(m => !m.error));
++    streamResponse(apiMessages);
++  };
++
+   const sendMessage = (text: string, hidden = false) => {
+     if (!text.trim() || loadingRef.current) return;
+-    loadingRef.current = true;
+-    setLoading(true);
+ 
+     const userMsg: Message = { role: 'user', content: text, hidden };
+     // Capture current messages synchronously via ref (avoids stale closure)
+-    const apiMessages = [...messagesRef.current, userMsg].map(m => ({
+-      role: m.role,
+-      content: m.content,
+-    }));
++    const apiMessages = [...messagesRef.current, userMsg]
++      .filter(m => !m.error)
++      .map(m => ({ role: m.role, content: m.content }));
++    lastRequestRef.current = apiMessages;
+ 
+     setMessages(prev => [...prev, userMsg]);
+     setInput('');
+-    streamResponse(apiMessages);
++    void streamResponse(apiMessages);
+   };
+ 
+   const handleTopicClick = (topicKey: string) => {
+@@ -410,6 +427,42 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，
+               );
+             }
+ 
++            // Error notice (classified failure, not model output)
++            if (msg.error) {
++              return (
++                <motion.div
++                  key={i}
++                  initial={{ opacity: 0, y: 6 }}
++                  animate={{ opacity: 1, y: 0 }}
++                >
++                  <div
++                    className="rounded-xl px-3 py-2.5 text-[11px] leading-relaxed space-y-2"
++                    style={{
++                      background: 'rgba(212,168,67,0.06)',
++                      border: '1px solid rgba(212,168,67,0.18)',
++                      color: 'var(--t-text2)',
++                    }}
++                  >
++                    <div>{msg.content}</div>
++                    {msg.retryable && (
++                      <button
++                        onClick={retryLast}
++                        disabled={loading}
++                        className="px-2.5 py-1 rounded-md text-[10px] font-medium transition-all disabled:opacity-30"
++                        style={{
++                          background: 'rgba(212,168,67,0.15)',
++                          border: '1px solid rgba(212,168,67,0.3)',
++                          color: 'var(--t-gold)',
++                        }}
++                      >
++                        重试
++                      </button>
++                    )}
++                  </div>
++                </motion.div>
++              );
++            }
++
+             // Assistant message
+             const isLastMsg = i === messages.length - 1;
+             return (

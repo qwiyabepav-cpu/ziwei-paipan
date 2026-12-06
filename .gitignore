@@ -1,0 +1,26 @@
+# 依赖与构建产物
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# 本机密钥（AI 代理地址与密钥，绝不入库）
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统杂项
+.DS_Store
+*.log
+.idea/
+.vscode/
+
+# 同步数据库、编译产物、打包输出与签名密钥（绝不入库）
+data/
+dist-releases/
+.tauri-web-stage/
+src-tauri/target/
+src-tauri/gen/
+*.keystore
+*.jks
+docs/命理资料/02_旧命理资料库/

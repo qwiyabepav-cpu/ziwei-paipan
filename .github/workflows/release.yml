@@ -1,0 +1,196 @@
+name: Release Desktop & Android
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build static web bundle for Tauri
+        run: node scripts/build-tauri-web.mjs
+
+      - name: Build Windows NSIS installer and EXE
+        run: npx tauri build --bundles nsis
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-releases | Out-Null
+          $portable = Get-Item -Path "src-tauri/target/release/ziwei-paipan.exe" -ErrorAction SilentlyContinue
+          if ($null -eq $portable) {
+            $portable = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" -File | Select-Object -First 1
+          }
+          if ($null -eq $portable) {
+            throw "Portable EXE not found in src-tauri/target/release"
+          }
+          Copy-Item $portable.FullName "dist-releases/ziwei-paipan-windows-x64-portable.exe" -Force
+
+          $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -File | Select-Object -First 1
+          if ($null -eq $nsis) {
+            throw "NSIS installer EXE not found in src-tauri/target/release/bundle/nsis"
+          }
+          Copy-Item $nsis.FullName "dist-releases/ziwei-paipan-windows-x64-setup.exe" -Force
+
+          Get-ChildItem dist-releases
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-releases-windows
+          path: dist-releases/*
+          if-no-files-found: error
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK & build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable with aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build static web bundle for Tauri
+        run: node scripts/build-tauri-web.mjs
+
+      - name: Configure Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/ziwei-release.keystore"
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ZIWEI_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            EPHEMERAL_PASS="ziwei-ci-ephemeral-key"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storepass "${EPHEMERAL_PASS}" \
+              -alias "ziwei" \
+              -keypass "${EPHEMERAL_PASS}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Ziwei Paipan CI, OU=Release, O=Ziwei, L=Cloud, S=Cloud, C=CN"
+            echo "ZIWEI_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEYSTORE_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEY_ALIAS=ziwei" >> "$GITHUB_ENV"
+            echo "ZIWEI_KEY_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Initialize and patch Tauri Android project
+        run: |
+          npx tauri android init
+          node scripts/patch-android-project.mjs
+
+      - name: Build Android arm64 APK
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Collect and verify signed Android APK
+        run: |
+          mkdir -p dist-releases
+          APK_PATH="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n 1 || true)"
+          if [[ -z "${APK_PATH}" ]]; then
+            APK_PATH="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)"
+          fi
+          test -n "${APK_PATH}"
+          cp -f "${APK_PATH}" dist-releases/ziwei-paipan-android-arm64.apk
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          if ! "${APKSIGNER}" verify dist-releases/ziwei-paipan-android-arm64.apk >/dev/null 2>&1; then
+            "${APKSIGNER}" sign \
+              --ks "${ZIWEI_KEYSTORE_PATH}" \
+              --ks-pass "pass:${ZIWEI_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ZIWEI_KEY_ALIAS}" \
+              --key-pass "pass:${ZIWEI_KEY_PASSWORD}" \
+              dist-releases/ziwei-paipan-android-arm64.apk
+          fi
+          ls -lh dist-releases
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-releases-android
+          path: dist-releases/*.apk
+          if-no-files-found: error
+
+  release:
+    needs: [build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-releases
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -lh dist-releases
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-releases/*
+          generate_release_notes: true
