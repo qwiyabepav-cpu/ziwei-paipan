@@ -201,6 +201,9 @@ const state: {
   palaceInspectionHtml: string;
   themeOverride: 'light' | 'dark' | null;
   lastSynastry: SynastryPreview | null;
+  aiMode: 'normal' | 'extreme';
+  selectedTopic: string;
+  selectedTopicShort: string;
   connected: boolean;
 } = {
   payload: null,
@@ -210,6 +213,9 @@ const state: {
   palaceInspectionHtml: '',
   themeOverride: null,
   lastSynastry: null,
+  aiMode: 'normal',
+  selectedTopic: '全盘',
+  selectedTopicShort: '全盘',
   connected: false,
 };
 
@@ -237,6 +243,28 @@ function showToast(msg: string) {
   window.setTimeout(() => {
     el.classList.add('hidden');
   }, 3200);
+}
+
+function syncAiModeUi() {
+  const isExtreme = state.aiMode === 'extreme';
+  document.querySelectorAll<HTMLButtonElement>('#ai-mode-switch [data-ai-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.aiMode === state.aiMode);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#ai-topic-chips [data-topic]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.topic === state.selectedTopic);
+  });
+  const sendBtn = $('btn-send-ai');
+  sendBtn.textContent = isExtreme
+    ? `🔥 极限 · ${state.selectedTopicShort}`
+    : `发给 AI · ${state.selectedTopicShort}`;
+  sendBtn.classList.toggle('is-extreme', isExtreme);
+
+  const askBtn = $('btn-ask-ai');
+  askBtn.textContent = isExtreme ? '🔥 极限精批此项' : '发给 AI 精批';
+  askBtn.classList.toggle('is-extreme', isExtreme);
+
+  $('btn-ask-sancai').textContent = isExtreme ? '🔥 极限三才精批' : '发给 AI 三才精批';
+  $('btn-ask-synastry').textContent = isExtreme ? '🔥 极限精批双盘' : '发给 AI 精批双盘';
 }
 
 function formatLunarMonth(month: number, isLeap: boolean): string {
@@ -421,7 +449,7 @@ function renderProfiles(profiles: SavedProfile[], webProfiles: SavedProfile[], a
               </div>
               <div class="profile-btns">
                 <button type="button" class="btn-mini" data-load-profile="${esc(p.id)}">载入</button>
-                <button type="button" class="btn-secondary" data-del-profile="${esc(p.id)}">删</button>
+                <button type="button" class="btn-del" data-del-profile="${esc(p.id)}">删除</button>
               </div>
             </div>
           `;
@@ -442,6 +470,7 @@ function renderProfiles(profiles: SavedProfile[], webProfiles: SavedProfile[], a
               </div>
               <div class="profile-btns">
                 <button type="button" class="btn-mini" data-load-web-profile="${esc(p.id)}">载入</button>
+                <button type="button" class="btn-del" data-del-web-profile="${esc(p.id)}">删除</button>
               </div>
             </div>
           `;
@@ -735,9 +764,10 @@ async function dispatchAiPrompt(
   if (!state.payload) return;
   await syncFullModelContext(opts?.focusOverride ?? state.focus ?? undefined, opts?.extraContext);
 
+  const isExtreme = opts?.extreme ?? (state.aiMode === 'extreme');
   const birthTag = `【当前侧边栏活跃命盘】${formatActiveBirthSummary()}\n`;
-  const extremeHeader = opts?.extreme
-    ? '【极限宗师会诊模式】请严格按 `.agents/skills/ziwei-master/SKILL.md` 的极限宗师会诊流执行：调用 `ziwei_build_dossier` 拉齐全量底稿与多年时间轴 → 并行派出 3 路 `research` 子智能体（格局星系与骨子 / 三层叠化与大限流年 / 原典真源与三才破局）→ 主脑统合拍板 → 先过 `ziwei_audit_draft` 0-token 审计，再派 1 路独立红队子智能体挑刺复核后输出最终精批。\n\n'
+  const extremeHeader = isExtreme
+    ? '【🔥 极限模式】请严格按 `.agents/skills/ziwei-master/SKILL.md` 的极限模式执行：调用 `ziwei_build_dossier` 拉齐全量底稿与多年时间轴 → 并行派出 3 路 `research` 子智能体（格局星系与骨子 / 三层叠化与大限流年 / 原典真源与三才破局）→ 主脑统合拍板 → 先过 `ziwei_audit_draft` 0-token 审计，再派 1 路独立红队子智能体挑刺复核后输出最终精批。\n\n'
     : '';
   const finalPrompt = `${birthTag}${extremeHeader}${promptBody}`;
 
@@ -749,7 +779,7 @@ async function dispatchAiPrompt(
         content: [{ type: 'text', text: finalPrompt }],
       });
       if (!res.isError) {
-        showToast(opts?.extreme ? '已发起极限宗师会诊' : '已发送至当前对话');
+        showToast(isExtreme ? '已用 🔥 极限模式发给 AI' : '已发给右侧 AI');
         return;
       }
     } catch {
@@ -905,7 +935,7 @@ async function handleStarOrSiHuaClick(starName: string, branch: number, siHua?: 
     kind: siHua ? 'sihua' : 'star',
     branch,
     title: `${label} @ ${palace.name}[${ganzhi}]`,
-    subtitle: `点击「问 AI 精批此项」深度拆解此星曜与四化落宫影响`,
+    subtitle: `点击右上角「发给 AI 精批」可深度拆解此星曜与四化`,
     contextText: `用户聚焦星曜/四化：${label}，落于 ${palace.name}[${ganzhi}]。`,
     askPrompt: `请针对命盘中落在【${palace.name}[${ganzhi}]】的「${label}」做专项精批：讲清吉凶比重、三方四正联动影响、具体避坑场景与可执行建议。`,
   };
@@ -991,14 +1021,32 @@ function wireDomEvents() {
     $('sample-banner').classList.toggle('hidden', !isDefault || formOpen);
   };
 
-  const ALL_DRAWERS = ['drawer-form', 'drawer-infer', 'drawer-sancai', 'drawer-synastry', 'drawer-profiles'];
+  const ALL_DRAWERS = ['drawer-form', 'drawer-infer', 'drawer-sancai', 'drawer-synastry', 'drawer-profiles', 'drawer-help'];
+  const closeMoreMenu = () => {
+    $('more-menu').classList.add('hidden');
+    $('btn-toggle-more').setAttribute('aria-expanded', 'false');
+  };
   const toggleDrawer = (id: string) => {
+    closeMoreMenu();
     ALL_DRAWERS.forEach(d => {
       if (d !== id) $(d).classList.add('hidden');
     });
     $(id).classList.toggle('hidden');
     syncBannerForDrawer();
   };
+
+  $('btn-toggle-more').addEventListener('click', e => {
+    e.stopPropagation();
+    const isHidden = $('more-menu').classList.toggle('hidden');
+    $('btn-toggle-more').setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+  });
+
+  document.addEventListener('click', e => {
+    const target = e.target as HTMLElement;
+    if (!target.closest('.more-menu-wrap')) {
+      closeMoreMenu();
+    }
+  });
 
   $('btn-toggle-scale').addEventListener('click', () => {
     const root = document.documentElement;
@@ -1012,6 +1060,7 @@ function wireDomEvents() {
       $('btn-toggle-scale').textContent = '字号 · 大字';
       $('btn-toggle-scale').classList.add('active');
     }
+    closeMoreMenu();
   });
 
   $('btn-toggle-theme').addEventListener('click', () => {
@@ -1020,9 +1069,11 @@ function wireDomEvents() {
     state.themeOverride = nextTheme;
     applyDocumentTheme(nextTheme);
     $('btn-toggle-theme').textContent = nextTheme === 'dark' ? '主题 · 暗金' : '主题 · 宣纸';
+    closeMoreMenu();
   });
 
   $('btn-copy-chart').addEventListener('click', async () => {
+    closeMoreMenu();
     if (!state.payload) return;
     const txt = [
       state.payload.fullChartContext,
@@ -1058,9 +1109,11 @@ function wireDomEvents() {
   $('btn-toggle-sancai').addEventListener('click', () => toggleDrawer('drawer-sancai'));
   $('btn-toggle-synastry').addEventListener('click', () => toggleDrawer('drawer-synastry'));
   $('btn-toggle-profiles').addEventListener('click', () => toggleDrawer('drawer-profiles'));
+  $('btn-toggle-help').addEventListener('click', () => toggleDrawer('drawer-help'));
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      closeMoreMenu();
       ALL_DRAWERS.forEach(d => $(d).classList.add('hidden'));
       $('inspector-card').classList.add('hidden');
       syncBannerForDrawer();
@@ -1107,6 +1160,7 @@ function wireDomEvents() {
     const loadId = target.closest<HTMLElement>('[data-load-profile]')?.dataset.loadProfile;
     const loadWebId = target.closest<HTMLElement>('[data-load-web-profile]')?.dataset.loadWebProfile;
     const delId = target.closest<HTMLElement>('[data-del-profile]')?.dataset.delProfile;
+    const delWebId = target.closest<HTMLElement>('[data-del-web-profile]')?.dataset.delWebProfile;
     try {
       if (loadId) {
         await callServerAction({ action: 'loadProfile', profileId: loadId, viewState: readViewState() });
@@ -1118,7 +1172,10 @@ function wireDomEvents() {
         showToast('已从 Web 档案库载入命盘');
       } else if (delId) {
         await callServerAction({ action: 'deleteProfile', profileId: delId, viewState: readViewState() });
-        showToast('已删除档案');
+        showToast('已删除本地档案');
+      } else if (delWebId) {
+        await callServerAction({ action: 'deleteWebProfile', profileId: delWebId, viewState: readViewState() });
+        showToast('已删除 Web 同步档案');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -1212,7 +1269,6 @@ function wireDomEvents() {
       state.lastSynastry = sc.synastry;
       out.innerHTML = `<div class="insp-block"><div class="insp-block-title">确定性双盘合参摘要</div><pre style="white-space:pre-wrap;margin:0;font:inherit;">${esc(sc.synastry.diagnosisText)}</pre></div>`;
       $('btn-ask-synastry').classList.remove('hidden');
-      $('btn-extreme-synastry').classList.remove('hidden');
       await syncFullModelContext(undefined, `【双盘合参底稿】\n${sc.synastry.diagnosisText}`);
     } catch (err) {
       out.innerHTML = `<div class="profile-meta">合参失败：${esc(err instanceof Error ? err.message : String(err))}</div>`;
@@ -1224,14 +1280,6 @@ function wireDomEvents() {
     await dispatchAiPrompt(
       '请根据已同步的【双盘合参确定性底稿】，直接拍板两人属于宿缘同频、互补磨合还是双刚硬碰局，拆解谁消耗谁、哪一年最易起冲突，以及可执行的相处防线。',
       { extraContext: `【双盘合参底稿】\n${state.lastSynastry.diagnosisText}` },
-    );
-  });
-
-  $('btn-extreme-synastry').addEventListener('click', async () => {
-    if (!state.lastSynastry) return;
-    await dispatchAiPrompt(
-      '请对以上【双盘合参】开展全盘联动精批：深挖双方夫妻/财官/福德宫互动、紧接大限同步高压期及近四年流年具体风波与化解策略。',
-      { extreme: true, extraContext: `【双盘合参底稿】\n${state.lastSynastry.diagnosisText}` },
     );
   });
 
@@ -1356,25 +1404,32 @@ function wireDomEvents() {
     }
   });
 
-  $('btn-quick-overview').addEventListener('click', async () => {
-    await dispatchAiPrompt(
-      '请依《天纪·天机道》并严格按 AGENTS.md 7 段铁口直断结构（一句话结论 / 核心判断 / 命盘依据与逐层拆解 / 大限与流年节奏 / 避坑雷区 / 破局行动 / 校准与追问），为当前全盘做完整总览定性：先用前事体质校准，再明确事业与财运路线排序（首选 > 次选 > 绝对排除）及紧接下一大限风险。',
-    );
+  $('ai-mode-switch').addEventListener('click', e => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-ai-mode]');
+    if (!btn) return;
+    const nextMode = btn.dataset.aiMode === 'extreme' ? 'extreme' : 'normal';
+    state.aiMode = nextMode;
+    syncAiModeUi();
+    showToast(nextMode === 'extreme' ? '已切到 🔥 极限模式（三路深挖 + 红队复核）' : '已切到普通模式');
   });
 
-  $('btn-extreme-council').addEventListener('click', async () => {
-    await dispatchAiPrompt(
-      '请为当前命盘做「全盘宗师极限精批」：深挖命身三方、借星夹宫、三层四化叠宫、12大限攻守全周期与紧接下一大限生死红线，调全本地原典出处核验并过红队双门禁审计，给出前事校准、三大路线排序（首选 > 次选 > 绝对排除）与硬核止损行动。',
-      { extreme: true },
-    );
-  });
-
-  $('ai-topic-chips').addEventListener('click', async e => {
+  $('ai-topic-chips').addEventListener('click', e => {
     const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-topic]');
     if (!btn) return;
-    const topic = btn.dataset.topic ?? '';
+    state.selectedTopic = btn.dataset.topic ?? '全盘';
+    state.selectedTopicShort = btn.dataset.short ?? state.selectedTopic;
+    syncAiModeUi();
+  });
+
+  $('btn-send-ai').addEventListener('click', async () => {
+    if (state.selectedTopic === '全盘') {
+      await dispatchAiPrompt(
+        '请依《天纪·天机道》并严格按 AGENTS.md 7 段铁口直断结构（一句话结论 / 核心判断 / 命盘依据与逐层拆解 / 大限与流年节奏 / 避坑雷区 / 破局行动 / 校准与追问），为当前全盘做完整总览定性：先用前事体质校准，再明确事业与财运路线排序（首选 > 次选 > 绝对排除）及紧接下一大限风险。',
+      );
+      return;
+    }
     await dispatchAiPrompt(
-      `请依《天纪·天机道》专项铁口直断本命盘的【${topic}】：直接拍板路线排序、起落年份与大限、具体踩坑场景及可执行防线（禁用任何空洞套话）。`,
+      `请依《天纪·天机道》专项铁口直断本命盘的【${state.selectedTopic}】：直接拍板路线排序、起落年份与大限、具体踩坑场景及可执行防线（禁用任何空洞套话）。`,
     );
   });
 
@@ -1387,10 +1442,7 @@ function wireDomEvents() {
     await dispatchAiPrompt(state.focus.askPrompt);
   });
 
-  $('btn-ask-extreme').addEventListener('click', async () => {
-    if (!state.focus) return;
-    await dispatchAiPrompt(state.focus.askPrompt, { extreme: true });
-  });
+  syncAiModeUi();
 }
 
 function applyHostThemeAndStyles(ctx: McpUiHostContext | undefined) {

@@ -368,6 +368,21 @@ function readWebProfilesFromSqlite(): {
   }
 }
 
+function deleteWebProfileFromSqlite(profileId: string): boolean {
+  const chartKey = profileId.startsWith('web::') ? profileId.slice(5) : profileId;
+  const dbPath = resolveLibraryDbPath();
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    throw new Error('未找到 Web 同步档案库 (data/ziwei.db)');
+  }
+  process.env.ZIWEI_DB_PATH = dbPath;
+  const db = sqliteDb.getDb(dbPath);
+  const now = Date.now();
+  const res = db
+    .prepare('UPDATE charts SET deleted_at = ?, updated_at = ? WHERE chart_key = ? AND deleted_at IS NULL')
+    .run(now, now, chartKey);
+  return Number(res.changes) > 0;
+}
+
 function normalizeBirthInfo(
   partial: Partial<BirthInfo> | undefined,
   fallback: BirthInfo,
@@ -778,6 +793,7 @@ const CHART_ACTION_INPUT_SCHEMA = z.object({
     'saveProfile',
     'loadProfile',
     'deleteProfile',
+    'deleteWebProfile',
     'loadWebProfile',
     'saveSancai',
     'synastry',
@@ -1180,6 +1196,53 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
             );
             return {
               content: [{ type: 'text', text: `已删除档案 ${args.profileId}` }],
+              structuredContent: payload,
+            };
+          }
+
+          case 'deleteWebProfile': {
+            if (!args.profileId) {
+              throw new Error('deleteWebProfile 动作需要 profileId 参数');
+            }
+            deleteWebProfileFromSqlite(args.profileId);
+            if (store.activeSession?.activeProfileId === args.profileId) {
+              store.activeSession = undefined;
+              writeProfilesStore(dataDir, store);
+            }
+
+            let birthInfo: BirthInfo;
+            let nextProfileId: string | undefined;
+            let isDefaultSample = false;
+
+            if (store.activeSession?.birthInfo) {
+              birthInfo = store.activeSession.birthInfo;
+              nextProfileId = store.activeSession.activeProfileId;
+            } else {
+              const nextLocal =
+                (store.lastProfileId && store.profiles.find(p => p.id === store.lastProfileId)) ||
+                store.profiles[0];
+              const nextWeb = nextLocal ? undefined : readWebProfilesFromSqlite().webProfiles[0];
+              if (nextLocal) {
+                birthInfo = nextLocal.birthInfo;
+                nextProfileId = nextLocal.id;
+              } else if (nextWeb) {
+                birthInfo = nextWeb.birthInfo;
+                nextProfileId = nextWeb.id;
+              } else {
+                birthInfo = DEFAULT_SHOWCASE_BIRTH;
+                isDefaultSample = true;
+              }
+            }
+
+            const payload = buildCompactChartPayload(
+              birthInfo,
+              args.viewState,
+              store,
+              isDefaultSample,
+              nextProfileId,
+            );
+            return {
+              content: [{ type: 'text', text: `已删除 Web 同步档案 ${args.profileId}` }],
               structuredContent: payload,
             };
           }

@@ -24,21 +24,41 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button type="button" id="btn-toggle-scale" class="btn-pill" title="切换盘面与正文显示字号">字号 · 标准</button>
-        <button type="button" id="btn-toggle-theme" class="btn-pill" title="切换暗金夜色 / 宣纸浅色主题">主题</button>
-        <button type="button" id="btn-copy-chart" class="btn-pill" title="复制完整命盘与宗师推理底稿">复制盘面</button>
         <button type="button" id="btn-toggle-form" class="btn-pill">生辰</button>
-        <button type="button" id="btn-toggle-infer" class="btn-pill">定生时</button>
-        <button type="button" id="btn-toggle-sancai" class="btn-pill">三才</button>
-        <button type="button" id="btn-toggle-synastry" class="btn-pill">合盘</button>
         <button type="button" id="btn-toggle-profiles" class="btn-pill">存档 <span id="profile-count-badge" class="badge-mini">0</span></button>
+        <div class="more-menu-wrap">
+          <button type="button" id="btn-toggle-more" class="btn-pill" aria-expanded="false" aria-haspopup="menu">工具 ▾</button>
+          <div id="more-menu" class="more-menu hidden" role="menu">
+            <button type="button" id="btn-toggle-infer" class="more-item" role="menuitem">定生时（12 盘推演）</button>
+            <button type="button" id="btn-toggle-sancai" class="more-item" role="menuitem">三才档案（人 · 地）</button>
+            <button type="button" id="btn-toggle-synastry" class="more-item" role="menuitem">双盘合参</button>
+            <div class="more-divider" role="separator"></div>
+            <button type="button" id="btn-copy-chart" class="more-item" role="menuitem">复制完整盘面</button>
+            <button type="button" id="btn-toggle-scale" class="more-item" role="menuitem">字号 · 标准</button>
+            <button type="button" id="btn-toggle-theme" class="more-item" role="menuitem">主题 · 切换</button>
+          </div>
+        </div>
+        <button type="button" id="btn-toggle-help" class="btn-pill btn-icon-pill" title="使用说明">?</button>
       </div>
     </header>
 
     <div id="sample-banner" class="sample-banner hidden">
-      <span>当前展示默认示例盘（1990-05-15 午时 男）。点上方「生辰」输入您的出生年月日时即可排盘并保存。</span>
+      <span>当前为示例盘（1990-05-15 午时 男）。点上方「生辰」输入你的出生日期即可排盘。</span>
       <button type="button" id="btn-open-form-inline" class="btn-link">输入生辰 →</button>
     </div>
+
+    <!-- 极简使用说明 -->
+    <section id="drawer-help" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>30 秒上手 · 怎么用</strong>
+        <button type="button" class="btn-close" data-close="drawer-help">×</button>
+      </div>
+      <ol class="help-list">
+        <li><strong>点盘面只看本地详情</strong>：点击任意宫位、星曜、格局或大限只会展开离线分析，<strong>不会</strong>自动发消息。</li>
+        <li><strong>问 AI 有两种方式</strong>：直接在右侧聊天框打字问（当前整张命盘已自动同步给 AI）；或在下方拨好「普通 / 🔥 极限」并选好主题后，点「发给 AI」。</li>
+        <li><strong>换人与进阶功能</strong>：「生辰」输新盘、「存档」切换或删除历史盘（含 Web 库），「工具」里收纳定生时、三才、合盘与显示设置。</li>
+      </ol>
+    </section>
 
     <!-- 生辰表单抽屉 -->
     <section id="drawer-form" class="drawer hidden">
@@ -238,8 +258,8 @@
           <input type="text" id="sc-notes" placeholder="例：父亲做机械农机具、2022换工作、近期纠结是否辞职创业或买房" />
         </label>
         <div class="form-actions">
-          <button type="button" id="btn-save-sancai" class="btn-primary">保存三才并同步 AI</button>
-          <button type="button" id="btn-ask-sancai" class="btn-secondary">⚡ 三才合参精批</button>
+          <button type="button" id="btn-save-sancai" class="btn-primary">保存三才</button>
+          <button type="button" id="btn-ask-sancai" class="btn-secondary">发给 AI 三才精批</button>
         </div>
       </div>
       <div id="sancai-preview" class="infer-results"></div>
@@ -307,9 +327,8 @@
           </select>
         </label>
         <div class="form-actions">
-          <button type="button" id="btn-run-synastry" class="btn-primary">立即双盘合参</button>
-          <button type="button" id="btn-ask-synastry" class="btn-secondary hidden">⚡ 精批双盘</button>
-          <button type="button" id="btn-extreme-synastry" class="btn-extreme hidden">🔥 极限双盘会诊</button>
+          <button type="button" id="btn-run-synastry" class="btn-primary">开始合参</button>
+          <button type="button" id="btn-ask-synastry" class="btn-secondary hidden">发给 AI 精批双盘</button>
         </div>
       </div>
       <div id="synastry-results" class="infer-results"></div>
@@ -366,27 +385,29 @@
         <span class="leg-dot"><i class="dot dot-quan"></i>化权</span>
         <span class="leg-dot"><i class="dot dot-ke"></i>化科</span>
         <span class="leg-dot"><i class="dot dot-ji"></i>化忌</span>
-        <span class="leg-hint">点击宫位连线三方四正 · 点星曜/格局精批</span>
+        <span class="leg-hint">点宫位/星曜只看详情 · 不会自动发消息</span>
       </div>
 
-      <!-- 一键发问与极限会诊动作栏 -->
-      <section class="ai-bar" aria-label="AI 精批与会诊快捷动作">
-        <div class="ai-bar-primary">
-          <button type="button" id="btn-quick-overview" class="btn-primary">⚡ 全盘精批</button>
-          <button type="button" id="btn-extreme-council" class="btn-extreme" title="并行派出3路专家子智能体 + 独立红队审计复核">🔥 极限会诊</button>
+      <!-- 轻量模式切换 + 选好再发给 AI -->
+      <section class="ai-bar" aria-label="向 AI 发问">
+        <div class="mode-switch" id="ai-mode-switch" role="group" aria-label="分析模式">
+          <button type="button" class="mode-opt active" data-ai-mode="normal" title="快速直断">普通</button>
+          <button type="button" class="mode-opt" data-ai-mode="extreme" title="三路并行深挖 + 独立红队复核">🔥 极限</button>
         </div>
-        <div class="ai-bar-topics" id="ai-topic-chips">
-          <button type="button" class="topic-chip" data-topic="感情婚姻">感情婚姻</button>
-          <button type="button" class="topic-chip" data-topic="事业官禄">事业官禄</button>
-          <button type="button" class="topic-chip" data-topic="财运置产">财运置产</button>
-          <button type="button" class="topic-chip" data-topic="流年运势">流年运势</button>
-          <button type="button" class="topic-chip" data-topic="健康疾厄">健康疾厄</button>
+        <div class="ai-bar-topics" id="ai-topic-chips" role="group" aria-label="选择提问主题（仅选中，不自动发送）">
+          <button type="button" class="topic-chip active" data-topic="全盘" data-short="全盘">全盘</button>
+          <button type="button" class="topic-chip" data-topic="感情婚姻" data-short="感情">感情</button>
+          <button type="button" class="topic-chip" data-topic="事业官禄" data-short="事业">事业</button>
+          <button type="button" class="topic-chip" data-topic="财运置产" data-short="财运">财运</button>
+          <button type="button" class="topic-chip" data-topic="流年运势" data-short="流年">流年</button>
+          <button type="button" class="topic-chip" data-topic="健康疾厄" data-short="健康">健康</button>
         </div>
+        <button type="button" id="btn-send-ai" class="btn-send-ai">发给 AI · 全盘</button>
       </section>
 
       <!-- 预检格局条 -->
       <section id="patterns-strip" class="patterns-strip hidden">
-        <div class="strip-title">预检格局（点击查看并可直问 AI）</div>
+        <div class="strip-title">预检格局（点选查看，不自动发消息）</div>
         <div id="patterns-list" class="patterns-list"></div>
       </section>
 
@@ -398,8 +419,7 @@
             <div id="inspector-sub" class="inspector-sub"></div>
           </div>
           <div class="inspector-head-actions">
-            <button type="button" id="btn-ask-ai" class="btn-ask">⚡ 精批此项</button>
-            <button type="button" id="btn-ask-extreme" class="btn-extreme">🔥 极限会诊</button>
+            <button type="button" id="btn-ask-ai" class="btn-ask">发给 AI 精批</button>
             <button type="button" id="btn-close-inspector" class="btn-close">×</button>
           </div>
         </div>
@@ -409,9 +429,9 @@
       <!-- 宗师推理底稿速览 -->
       <section id="diagnosis-card" class="diagnosis-card hidden">
         <div class="diagnosis-tabs">
-          <button type="button" class="diag-tab active" data-tab="overview">三层叠化 · 夹宫 · 反差</button>
-          <button type="button" class="diag-tab" data-tab="daxian">12 大限攻守时间轴（可点击联动）</button>
-          <button type="button" class="diag-tab" data-tab="rules">星系断语 · 原典规则</button>
+          <button type="button" class="diag-tab active" data-tab="overview">叠化 · 夹宫</button>
+          <button type="button" class="diag-tab" data-tab="daxian">12 大限</button>
+          <button type="button" class="diag-tab" data-tab="rules">星系原典</button>
         </div>
         <div id="diagnosis-body" class="diagnosis-body"></div>
       </section>

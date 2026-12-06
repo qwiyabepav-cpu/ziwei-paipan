@@ -80,5 +80,5 @@
 - **跨端宗师技能规范**：详见 `.agents/skills/ziwei-master/SKILL.md`（以及 `CLAUDE.md`）。
 - **零 API 命令行工具**：终端或无 MCP 宿主的智能体可直接通过 `npm run ziwei -- <chart|transit|sancai|synastry|infer-hour|search|audit|render-ascii|render-html>` 获取确定性底稿、4×4 ASCII/HTML 命盘与 0-Token 红队审计。
 - **Stdio MCP Server 与交互式侧边栏命盘**：`mcp-app/server.ts` 提供 `ziwei_open_chart`、`ziwei_sancai`、`ziwei_build_dossier`、`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_search_library` 与 `ziwei_audit_draft`；有 MCP UI 能力时优先调用 `ziwei_open_chart` 呈现交互式方盘，无 MCP UI 时则回退输出 `render-ascii` 方盘或 `render-html` 单文件。
-- **极限宗师会诊触发**：当用户点击 `🔥 极限会诊` 或明确要求深度全盘会诊时，遵循 `.agents/skills/ziwei-master/SKILL.md` 第 4 节执行（`ziwei_build_dossier` + 三路并发深挖 + `ziwei_audit_draft` 与独立红队双门禁）。
+- **极限模式触发**：当用户切到 `🔥 极限` 模式发送或明确要求深度全盘精批时，遵循 `.agents/skills/ziwei-master/SKILL.md` 第 4 节执行（`ziwei_build_dossier` + 三路并发深挖 + `ziwei_audit_draft` 与独立红队双门禁）。
 - **出稿红队门禁**：正式输出解盘定稿前，均应经过 `ziwei_audit_draft` 或 `npm run ziwei -- audit` 的 6 道门禁校验，确保无虚假星曜/庙陷/四化与巴纳姆废话。

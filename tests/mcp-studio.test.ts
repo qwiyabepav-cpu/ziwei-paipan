@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import test from 'node:test';
+import * as sqliteDb from '../lib/server/db';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BUILD_SCRIPT = path.join(REPO_ROOT, 'mcp-app', 'build.mjs');
@@ -28,11 +29,16 @@ class StdioMcpClient {
   >();
   private stderrChunks: string[] = [];
 
-  constructor(command: string, args: string[], cwd = '/tmp') {
+  constructor(
+    command: string,
+    args: string[],
+    cwd = '/tmp',
+    envOverrides: Record<string, string> = {},
+  ) {
     this.proc = spawn(command, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ZIWEI_DB_PATH: '' },
+      env: { ...process.env, ZIWEI_DB_PATH: '', ...envOverrides },
     });
 
     const rl = readline.createInterface({ input: this.proc.stdout });
@@ -137,6 +143,9 @@ test('mcp-app build produces CSP-compliant single-file chart.html < 500 KB and s
   // Strict CSP: no external http(s) <script> or <link> tags
   assert.equal(/<script[^>]+src\s*=\s*["']https?:/i.test(html), false, 'no external <script src>');
   assert.equal(/<link[^>]+href\s*=\s*["']https?:/i.test(html), false, 'no external <link href>');
+  assert.equal(html.includes('极限会诊'), false, 'chart.html should not contain 极限会诊');
+  assert.match(html, /普通/);
+  assert.match(html, /🔥 极限/);
 });
 
 test('stdio MCP server works from /tmp cwd across initialize, resources, tools, and persistence', async () => {
@@ -529,5 +538,107 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
   } finally {
     fs.rmSync(tmpPluginDir, { recursive: true, force: true });
     fs.rmSync(tmpPluginData, { recursive: true, force: true });
+  }
+});
+
+test('deleteWebProfile soft-deletes Web SQLite profile and drops it from webProfiles', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ziwei-web-del-'));
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ziwei-web-del-data-'));
+  const dbPath = path.join(tmpDir, 'ziwei-test.db');
+  const prevDbEnv = process.env.ZIWEI_DB_PATH;
+
+  process.env.ZIWEI_DB_PATH = dbPath;
+  sqliteDb.closeDbForTesting();
+  sqliteDb.getDb(dbPath);
+  const now = Date.now();
+  const chartKey = 'test-web-2003-06-08';
+  sqliteDb.pushChanges({
+    charts: [
+      {
+        chartKey,
+        id: chartKey,
+        label: '2003年6月8日·测试',
+        form: {
+          name: '2003测试',
+          year: '2003',
+          month: '6',
+          day: '8',
+          clockHour: '10',
+          clockMinute: '0',
+          unknownTime: false,
+          province: '安徽',
+          city: '合肥',
+          longitude: 117.28,
+          gender: 'male',
+        },
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+    ],
+  });
+  sqliteDb.closeDbForTesting();
+
+  const client = new StdioMcpClient(
+    process.execPath,
+    [DIST_SERVER, `--data_dir=${tmpDataDir}`],
+    '/tmp',
+    { ZIWEI_DB_PATH: dbPath },
+  );
+
+  try {
+    const initRes = await client.request('initialize', {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'web-delete-test', version: '1.0.0' },
+    });
+    assert.equal(initRes.error, undefined);
+    client.notify('notifications/initialized');
+
+    const openRes = await client.request('tools/call', {
+      name: 'ziwei_open_chart',
+      arguments: {},
+    });
+    assert.notEqual(openRes.result?.isError, true);
+    const openSc = openRes.result?.structuredContent as {
+      webProfiles?: Array<{ id: string }>;
+    };
+    assert.ok(openSc.webProfiles?.some(p => p.id === `web::${chartKey}`));
+
+    const loadRes = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: { action: 'loadWebProfile', profileId: `web::${chartKey}` },
+    });
+    assert.notEqual(loadRes.result?.isError, true);
+    const loadSc = loadRes.result?.structuredContent as { activeProfileId?: string | null };
+    assert.equal(loadSc.activeProfileId, `web::${chartKey}`);
+
+    const delRes = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: { action: 'deleteWebProfile', profileId: `web::${chartKey}` },
+    });
+    assert.notEqual(delRes.result?.isError, true);
+    const delSc = delRes.result?.structuredContent as {
+      webProfiles?: Array<{ id: string }>;
+      activeProfileId?: string | null;
+    };
+    assert.equal(delSc.webProfiles?.some(p => p.id === `web::${chartKey}`), false);
+    assert.notEqual(delSc.activeProfileId, `web::${chartKey}`);
+
+    process.env.ZIWEI_DB_PATH = dbPath;
+    sqliteDb.closeDbForTesting();
+    const pulled = sqliteDb.pullChanges(0);
+    const row = pulled.charts.find(c => c.chartKey === chartKey);
+    assert.ok(row && row.deletedAt !== null, 'chart row should be soft-deleted in SQLite');
+  } finally {
+    await client.close();
+    sqliteDb.closeDbForTesting();
+    if (prevDbEnv === undefined) {
+      delete process.env.ZIWEI_DB_PATH;
+    } else {
+      process.env.ZIWEI_DB_PATH = prevDbEnv;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
   }
 });
