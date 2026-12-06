@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>紫微宗师排盘 · 天纪天机道</title>
+  <!-- __INLINE_CSS__ -->
+</head>
+<body>
+  <div id="app" class="ziwei-shell">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="taiji-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="10.5" stroke="currentColor" stroke-width="1.4" />
+            <path d="M12 1.5A10.5 10.5 0 0 1 12 22.5a5.25 5.25 0 0 1 0-10.5 5.25 5.25 0 0 0 0-10.5Z" fill="currentColor" />
+            <circle cx="12" cy="6.75" r="1.4" fill="var(--bg-0)" />
+            <circle cx="12" cy="17.25" r="1.4" fill="currentColor" />
+          </svg>
+        </span>
+        <div>
+          <div class="brand-title">紫微宗师排盘</div>
+          <div id="chart-subtitle" class="brand-sub">等待命盘数据载入…</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="btn-toggle-form" class="btn-pill">生辰</button>
+        <button type="button" id="btn-toggle-infer" class="btn-pill">定生时</button>
+        <button type="button" id="btn-toggle-profiles" class="btn-pill">存档 <span id="profile-count-badge" class="badge-mini">0</span></button>
+      </div>
+    </header>
+
+    <div id="sample-banner" class="sample-banner hidden">
+      <span>当前展示默认示例盘（1990-05-15 午时 男）。点上方「生辰」输入您的出生年月日时即可排盘并保存。</span>
+      <button type="button" id="btn-open-form-inline" class="btn-link">输入生辰 →</button>
+    </div>
+
+    <!-- 生辰表单抽屉 -->
+    <section id="drawer-form" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>排盘生辰设定（默认公历 · 不做经度校正）</strong>
+        <button type="button" class="btn-close" data-close="drawer-form">×</button>
+      </div>
+      <form id="birth-form" class="form-grid">
+        <label class="field">
+          <span>姓名 / 备注</span>
+          <input type="text" id="inp-name" placeholder="例：张三" maxlength="24" />
+        </label>
+        <label class="field">
+          <span>性别</span>
+          <select id="inp-gender">
+            <option value="male">男</option>
+            <option value="female">女</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>公历年</span>
+          <input type="number" id="inp-year" min="1900" max="2100" required />
+        </label>
+        <label class="field">
+          <span>公历月</span>
+          <input type="number" id="inp-month" min="1" max="12" required />
+        </label>
+        <label class="field">
+          <span>公历日</span>
+          <input type="number" id="inp-day" min="1" max="31" required />
+        </label>
+        <label class="field">
+          <span>时辰</span>
+          <select id="inp-hour">
+            <option value="0">子时 (23:00-01:00)</option>
+            <option value="1">丑时 (01:00-03:00)</option>
+            <option value="2">寅时 (03:00-05:00)</option>
+            <option value="3">卯时 (05:00-07:00)</option>
+            <option value="4">辰时 (07:00-09:00)</option>
+            <option value="5">巳时 (09:00-11:00)</option>
+            <option value="6">午时 (11:00-13:00)</option>
+            <option value="7">未时 (13:00-15:00)</option>
+            <option value="8">申时 (15:00-17:00)</option>
+            <option value="9">酉时 (17:00-19:00)</option>
+            <option value="10">戌时 (19:00-21:00)</option>
+            <option value="11">亥时 (21:00-23:00)</option>
+          </select>
+        </label>
+        <label class="field-check">
+          <input type="checkbox" id="inp-latezi" />
+          <span>晚子时 (23:00–24:00 算当日)</span>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">立即排盘</button>
+          <button type="button" id="btn-save-profile" class="btn-secondary">保存至档案</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 定生时抽屉 -->
+    <section id="drawer-infer" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>《天机道》盲推定生时（12 盘快速比对）</strong>
+        <button type="button" class="btn-close" data-close="drawer-infer">×</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>公历年</span>
+          <input type="number" id="inf-year" min="1900" max="2100" value="1990" />
+        </label>
+        <label class="field">
+          <span>月</span>
+          <input type="number" id="inf-month" min="1" max="12" value="5" />
+        </label>
+        <label class="field">
+          <span>日</span>
+          <input type="number" id="inf-day" min="1" max="31" value="15" />
+        </label>
+        <label class="field">
+          <span>性别</span>
+          <select id="inf-gender">
+            <option value="male">男</option>
+            <option value="female">女</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>头顶发旋</span>
+          <select id="inf-hair">
+            <option value="">不确定</option>
+            <option value="center_left">居中或偏左 (子午卯酉)</option>
+            <option value="right">偏右 (寅申巳亥)</option>
+            <option value="double">双旋 (辰戌丑未)</option>
+          </select>
+        </label>
+        <label class="field field-wide">
+          <span>现实特征线索（逗号或分号分隔）</span>
+          <input type="text" id="inf-facts" placeholder="例：近视；讲道理不认错；2018年恋爱；父亲温和" />
+        </label>
+        <div class="form-actions">
+          <button type="button" id="btn-run-infer" class="btn-primary">推算候选时辰</button>
+        </div>
+      </div>
+      <div id="infer-results" class="infer-results"></div>
+    </section>
+
+    <!-- 已保存档案抽屉 -->
+    <section id="drawer-profiles" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>已保存命盘档案（持久化存储）</strong>
+        <button type="button" class="btn-close" data-close="drawer-profiles">×</button>
+      </div>
+      <div id="profiles-list" class="profiles-list"></div>
+    </section>
+
+    <!-- 视图切换条 -->
+    <nav class="view-bar" aria-label="时间维度切换">
+      <div class="view-tabs" id="view-tabs">
+        <button type="button" class="view-tab active" data-view="mingpan">本命</button>
+        <button type="button" class="view-tab" data-view="daxian">大限</button>
+        <button type="button" class="view-tab" data-view="liunian">流年</button>
+        <button type="button" class="view-tab" data-view="liuyue">流月</button>
+        <button type="button" class="view-tab" data-view="liuri">流日</button>
+        <button type="button" class="view-tab" data-view="liushi">流时</button>
+      </div>
+      <div id="transit-controls" class="transit-controls hidden">
+        <label class="ctrl-mini" id="wrap-liunian-year">
+          <span>年</span>
+          <input type="number" id="inp-liunian-year" min="1900" max="2100" />
+        </label>
+        <label class="ctrl-mini hidden" id="wrap-liuyue-month">
+          <span>农历月</span>
+          <select id="inp-liuyue-month"></select>
+        </label>
+        <label class="ctrl-mini hidden" id="wrap-liuri-date">
+          <span>公历日</span>
+          <input type="date" id="inp-liuri-date" />
+        </label>
+        <label class="ctrl-mini hidden" id="wrap-liushi-hour">
+          <span>时</span>
+          <select id="inp-liushi-hour"></select>
+        </label>
+        <button type="button" id="btn-apply-transit" class="btn-mini">切换</button>
+      </div>
+    </nav>
+
+    <!-- 4x4 古典方盘 -->
+    <main class="board-section">
+      <div class="palace-board-wrap">
+        <div id="palace-grid" class="palace-grid"></div>
+      </div>
+
+      <div class="legend-bar">
+        <span class="leg-dot"><i class="dot dot-lu"></i>化禄</span>
+        <span class="leg-dot"><i class="dot dot-quan"></i>化权</span>
+        <span class="leg-dot"><i class="dot dot-ke"></i>化科</span>
+        <span class="leg-dot"><i class="dot dot-ji"></i>化忌</span>
+        <span class="leg-hint">点击宫位连线三方四正 · 点星曜/格局精批</span>
+      </div>
+
+      <!-- 预检格局条 -->
+      <section id="patterns-strip" class="patterns-strip hidden">
+        <div class="strip-title">预检格局（点击查看并可直问 AI）</div>
+        <div id="patterns-list" class="patterns-list"></div>
+      </section>
+
+      <!-- 宫位 / 星曜 / 格局探查抽屉 -->
+      <section id="inspector-card" class="inspector-card hidden">
+        <div class="inspector-head">
+          <div>
+            <div id="inspector-title" class="inspector-title">宫位探查</div>
+            <div id="inspector-sub" class="inspector-sub"></div>
+          </div>
+          <div class="inspector-head-actions">
+            <button type="button" id="btn-ask-ai" class="btn-ask">问 AI 精批此项</button>
+            <button type="button" id="btn-close-inspector" class="btn-close">×</button>
+          </div>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </section>
+
+      <!-- 宗师推理底稿速览 -->
+      <section id="diagnosis-card" class="diagnosis-card hidden">
+        <div class="diagnosis-tabs">
+          <button type="button" class="diag-tab active" data-tab="overview">三层叠化 · 夹宫 · 反差</button>
+          <button type="button" class="diag-tab" data-tab="daxian">12 大限攻守时间轴</button>
+          <button type="button" class="diag-tab" data-tab="rules">星系断语 · 原典规则</button>
+        </div>
+        <div id="diagnosis-body" class="diagnosis-body"></div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+  <!-- __INLINE_JS__ -->
+</body>
+</html>

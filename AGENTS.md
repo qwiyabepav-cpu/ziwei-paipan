@@ -72,3 +72,12 @@
 
 - 修改任何排盘算法、历法、庙旺利陷、长生、四化或格局逻辑前，必须先阅读 `docs/排盘口径.md`（以《天机道》终稿 39 张案例盘和安星表为准；亮度仅用六档 `庙/旺/平/闲/陷/地`；经度校正默认关闭）。
 - 代码改动完成后，必须运行 `npm test` 验证全部回归测试通过。
+
+---
+
+## 三、跨端工具链与 MCP / Skill 工作流
+
+- **跨端宗师技能规范**：详见 `.agents/skills/ziwei-master/SKILL.md`（以及 `CLAUDE.md`）。
+- **零 API 命令行工具**：终端或无 MCP 宿主的智能体可直接通过 `npm run ziwei -- <chart|transit|sancai|synastry|infer-hour|search|audit|render-ascii|render-html>` 获取确定性底稿、4×4 ASCII/HTML 命盘与 0-Token 红队审计。
+- **Stdio MCP Server 与交互式侧边栏命盘**：`mcp-app/server.ts` 提供 `ziwei_open_chart`、`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_search_library` 与 `ziwei_audit_draft`；有 MCP UI 能力时优先调用 `ziwei_open_chart` 呈现交互式方盘，无 MCP UI 时则回退输出 `render-ascii` 方盘或 `render-html` 单文件。
+- **出稿红队门禁**：正式输出解盘定稿前，均应经过 `ziwei_audit_draft` 或 `npm run ziwei -- audit` 的 6 道门禁校验，确保无虚假星曜/庙陷/四化与巴纳姆废话。
