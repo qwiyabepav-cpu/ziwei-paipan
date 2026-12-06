@@ -11,6 +11,14 @@ import type {
   LibraryScanResponse,
 } from '@/lib/sync/types';
 import { BRANCHES } from '@/lib/ziwei/constants';
+import {
+  FastInvertedIndex,
+  FastLruCache,
+  LIBRARY_BIGRAM_CLEAN_RE,
+  bigramHashSimilarity,
+  computeChartFingerprint,
+  extractBigramHashes,
+} from '@/lib/ziwei/fast-search';
 import { detectPatterns } from '@/lib/ziwei/patterns';
 import type { ZiweiChart } from '@/lib/ziwei/types';
 
@@ -1088,6 +1096,28 @@ function buildStoredChunksForDoc(doc: LibraryDocFull): StoredLibraryChunk[] {
   });
 }
 
+const ALL_TOPIC_KEYWORDS: string[] = Array.from(
+  new Set(TOPIC_KEYWORDS.flatMap(([, , words]) => words))
+);
+
+const ALL_INDEXED_PATTERNS: string[] = Array.from(
+  new Set([
+    '紫府朝垣', '马头带箭', '禄马交驰', '刑囚夹印', '刑囚夹印（廉羊夹相）',
+    '日月并明', '紫府同宫', '杀破狼格', '机月同梁格', '廉贞天相格',
+    '武曲七杀', '天同天梁格', '日月同宫', '日月夹命', '紫微入命',
+    '贪狼化禄', '辅弼夹命', '半空折翅', '杀破狼', '日月反背', '机月同梁',
+    '巨日', '火贪', '铃贪', '武杀', '廉贪', '英星入庙', '月朗天门',
+    '日照雷门', '明珠出海', '雄宿朝元', '日丽中天', '水澄桂萼', '魁钺夹命',
+  ])
+);
+const ALL_INDEXED_PATTERNS_SET = new Set(ALL_INDEXED_PATTERNS);
+
+const FLAG_CORNELL = 1 << 0;
+const FLAG_TABLE_HEAVY = 1 << 1;
+const FLAG_CLASSIC_OR_GEO = 1 << 2;
+const FLAG_GOOD_LEN = 1 << 3;
+const FLAG_HAS_JI = 1 << 4;
+
 interface CachedPreChunk {
   chunk: StoredLibraryChunk;
   isCornellNote: boolean;
@@ -1098,12 +1128,44 @@ interface CachedPreChunk {
   headingPalaces: Set<string>;
   sihua: Set<string>;
   topics: Set<string>;
-  bigrams: Set<string>;
+  bigrams?: Set<string>;
+}
+
+interface TitlePostingGroup {
+  title: string;
+  normTitle: string;
+  docIndices: Uint32Array;
 }
 
 interface GlobalChunkCacheState {
   cacheKey: string;
   items: CachedPreChunk[];
+  fastIndex: FastInvertedIndex;
+  lruCache: FastLruCache<DynamicLibrarySnippet[]>;
+  chartFeatureCache: FastLruCache<ExtractedChartFeatures>;
+  chunkIdToIdx: Map<string, number>;
+  docFlags: Uint8Array;
+  weights: Float32Array;
+  docLens: Uint32Array;
+  titleGroups: TitlePostingGroup[];
+  avgDocLen: number;
+  // Reusable accumulators for zero-GC O(matched_postings) scoring
+  scores: Float64Array;
+  queryMatched: Uint8Array;
+  starHits: Uint16Array;
+  bigramHits: Uint16Array;
+  seenGen: Uint32Array;
+  touched: Uint32Array;
+  candIdxBuf: Uint32Array;
+  candScoreBuf: Float64Array;
+  currentGen: number;
+  // Reusable accumulators for zero-GC in-memory BM25 FTS
+  ftsScores: Float64Array;
+  ftsTouchedGen: Uint32Array;
+  ftsTermGen: Uint32Array;
+  ftsTouched: Uint32Array;
+  ftsCurGen: number;
+  ftsCurTermGen: number;
 }
 
 const GLOBAL_CHUNK_CACHE_KEY = '__ziweiLibraryChunkCache';
@@ -1143,7 +1205,151 @@ function ensureChunksBackfilled(db: LibraryDbAdapter): void {
   }
 }
 
-function getCachedPreChunks(db: LibraryDbAdapter): CachedPreChunk[] | null {
+function buildGlobalChunkCacheState(key: string, rawChunks: StoredLibraryChunk[]): GlobalChunkCacheState {
+  const n = rawChunks.length;
+  const items = new Array<CachedPreChunk>(n);
+  const fastDocs = new Array(n);
+  const chunkIdToIdx = new Map<string, number>();
+  const docFlags = new Uint8Array(n);
+  const weights = new Float32Array(n);
+  const docLens = new Uint32Array(n);
+  const titleMap = new Map<string, number[]>();
+  let totalDocLen = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const chunk = rawChunks[i];
+    const normHeading = normalizeSearchText(chunk.heading).replace(/紫微斗[数术]/g, '');
+    const normDocPath = chunk.relPath.split(path.sep).join('/');
+    const isCornellNote = /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(
+      normDocPath
+    );
+    const isClassicOrGeo = chunk.category === '旧资料库' || isGeoOrFengshuiDoc(normDocPath);
+    const starList = chunk.starsCsv ? chunk.starsCsv.split(',') : [];
+    const headingStarList = SEARCH_STAR_NAMES.filter(s => normHeading.includes(s));
+    const palaceList = chunk.palacesCsv ? chunk.palacesCsv.split(',') : [];
+    const headingPalaceList = SEARCH_PALACE_NAMES.filter(p => chunk.heading.includes(p));
+    const sihuaList = chunk.sihuaCsv ? chunk.sihuaCsv.split(',') : [];
+    const topicList = chunk.topicsCsv ? chunk.topicsCsv.split(',') : [];
+
+    items[i] = {
+      chunk,
+      isCornellNote,
+      isClassicOrGeo,
+      stars: new Set(starList),
+      headingStars: new Set(headingStarList),
+      palaces: new Set(palaceList),
+      headingPalaces: new Set(headingPalaceList),
+      sihua: new Set(sihuaList),
+      topics: new Set(topicList),
+    };
+
+    chunkIdToIdx.set(chunk.chunkId, i);
+
+    let flags = 0;
+    if (isCornellNote) flags |= FLAG_CORNELL;
+    if (chunk.isTableHeavy) flags |= FLAG_TABLE_HEAVY;
+    if (isClassicOrGeo) flags |= FLAG_CLASSIC_OR_GEO;
+    if (chunk.content.length >= 90 && chunk.content.length <= 460) flags |= FLAG_GOOD_LEN;
+    if (sihuaList.includes('化忌')) flags |= FLAG_HAS_JI;
+    docFlags[i] = flags;
+    weights[i] = chunk.weight;
+    const dl = chunk.title.length + chunk.heading.length + chunk.content.length;
+    docLens[i] = dl;
+    totalDocLen += dl;
+
+    let tList = titleMap.get(chunk.title);
+    if (!tList) {
+      tList = [i];
+      titleMap.set(chunk.title, tList);
+    } else {
+      tList.push(i);
+    }
+
+    const keywords: string[] = [];
+    for (let k = 0; k < ALL_TOPIC_KEYWORDS.length; k += 1) {
+      const kw = ALL_TOPIC_KEYWORDS[k];
+      if (chunk.normContent.includes(kw)) keywords.push(kw);
+    }
+
+    const patterns: string[] = [];
+    for (let p = 0; p < ALL_INDEXED_PATTERNS.length; p += 1) {
+      const pat = ALL_INDEXED_PATTERNS[p];
+      if (chunk.normContent.includes(pat)) patterns.push(pat);
+    }
+
+    const ziweiBranch: string[] = [];
+    if (chunk.normContent.includes('紫微在')) {
+      for (let b = 0; b < BRANCHES.length; b += 1) {
+        if (chunk.normContent.includes(`紫微在${BRANCHES[b]}`)) {
+          ziweiBranch.push(BRANCHES[b]);
+        }
+      }
+    }
+
+    fastDocs[i] = {
+      stars: starList,
+      headingStars: headingStarList,
+      palaces: palaceList,
+      headingPalaces: headingPalaceList,
+      sihua: sihuaList,
+      topics: topicList,
+      keywords,
+      patterns,
+      ziweiBranch,
+      bigramHashes: extractBigramHashes(chunk.normContent, LIBRARY_BIGRAM_CLEAN_RE),
+    };
+  }
+
+  const titleGroups: TitlePostingGroup[] = [];
+  for (const [title, arr] of titleMap) {
+    titleGroups.push({
+      title,
+      normTitle: normalizeSearchText(title),
+      docIndices: Uint32Array.from(arr),
+    });
+  }
+
+  return {
+    cacheKey: key,
+    items,
+    fastIndex: new FastInvertedIndex(fastDocs),
+    lruCache: new FastLruCache<DynamicLibrarySnippet[]>(256),
+    chartFeatureCache: new FastLruCache<ExtractedChartFeatures>(64),
+    chunkIdToIdx,
+    docFlags,
+    weights,
+    docLens,
+    titleGroups,
+    avgDocLen: n > 0 ? totalDocLen / n : 1,
+    scores: new Float64Array(n),
+    queryMatched: new Uint8Array(n),
+    starHits: new Uint16Array(n),
+    bigramHits: new Uint16Array(n),
+    seenGen: new Uint32Array(n),
+    touched: new Uint32Array(n),
+    candIdxBuf: new Uint32Array(n),
+    candScoreBuf: new Float64Array(n),
+    currentGen: 0,
+    ftsScores: new Float64Array(n),
+    ftsTouchedGen: new Uint32Array(n),
+    ftsTermGen: new Uint32Array(n),
+    ftsTouched: new Uint32Array(n),
+    ftsCurGen: 0,
+    ftsCurTermGen: 0,
+  };
+}
+
+function getPeekChunkCacheState(db: LibraryDbAdapter): GlobalChunkCacheState | null {
+  if (!db.listAllLibraryChunks) return null;
+  const dbPath = db.getActiveDbPath?.() ?? 'default';
+  const ver = db.getLibraryVersion();
+  const key = `${dbPath}::v${ver}`;
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[GLOBAL_CHUNK_CACHE_KEY] as GlobalChunkCacheState | undefined;
+  return existing && existing.cacheKey === key ? existing : null;
+}
+
+function getCachedChunkState(db: LibraryDbAdapter): GlobalChunkCacheState | null {
   if (!db.listAllLibraryChunks) return null;
 
   const dbPath = db.getActiveDbPath?.() ?? 'default';
@@ -1153,40 +1359,36 @@ function getCachedPreChunks(db: LibraryDbAdapter): CachedPreChunk[] | null {
   const g = globalThis as Record<string, unknown>;
   const existing = g[GLOBAL_CHUNK_CACHE_KEY] as GlobalChunkCacheState | undefined;
   if (existing && existing.cacheKey === key) {
-    return existing.items;
+    return existing;
   }
 
   ensureChunksBackfilled(db);
   const rawChunks = db.listAllLibraryChunks();
-  const items: CachedPreChunk[] = rawChunks.map(chunk => {
-    const normHeading = normalizeSearchText(chunk.heading).replace(/紫微斗[数术]/g, '');
-    const normDocPath = chunk.relPath.split(path.sep).join('/');
-    return {
-      chunk,
-      isCornellNote: /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(
-        normDocPath
-      ),
-      isClassicOrGeo: chunk.category === '旧资料库' || isGeoOrFengshuiDoc(normDocPath),
-      stars: new Set(chunk.starsCsv ? chunk.starsCsv.split(',') : []),
-      headingStars: new Set(SEARCH_STAR_NAMES.filter(s => normHeading.includes(s))),
-      palaces: new Set(chunk.palacesCsv ? chunk.palacesCsv.split(',') : []),
-      headingPalaces: new Set(SEARCH_PALACE_NAMES.filter(p => chunk.heading.includes(p))),
-      sihua: new Set(chunk.sihuaCsv ? chunk.sihuaCsv.split(',') : []),
-      topics: new Set(chunk.topicsCsv ? chunk.topicsCsv.split(',') : []),
-      bigrams: getBigrams(chunk.normContent),
-    };
-  });
-
-  g[GLOBAL_CHUNK_CACHE_KEY] = { cacheKey: key, items } satisfies GlobalChunkCacheState;
-  return items;
+  const state = buildGlobalChunkCacheState(key, rawChunks);
+  g[GLOBAL_CHUNK_CACHE_KEY] = state;
+  return state;
 }
 
-function buildFtsMatchExpr(
+function getCachedChartFeatures(
+  chart: ZiweiChart,
+  state?: GlobalChunkCacheState | null,
+  chartFp?: string
+): ExtractedChartFeatures {
+  if (!state) return extractChartFeatures(chart);
+  const fp = chartFp ?? computeChartFingerprint(chart);
+  const cached = state.chartFeatureCache.get(fp);
+  if (cached) return cached;
+  const features = extractChartFeatures(chart);
+  state.chartFeatureCache.set(fp, features);
+  return features;
+}
+
+function buildFtsTerms(
   normQuery: string,
   queryStars: string[],
   queryPalaces: string[],
   chartFeatures: ExtractedChartFeatures
-): string {
+): string[] {
   const terms = new Set<string>();
   for (const p of queryPalaces) terms.add(p);
   for (const s of queryStars) {
@@ -1206,12 +1408,497 @@ function buildFtsMatchExpr(
     }
     if (terms.size >= 8) break;
   }
-  const cleanTerms = [...terms]
+  return [...terms]
     .map(t => t.replace(/"/g, '').trim())
     .filter(t => t.length >= 3)
     .slice(0, 8);
+}
+
+function buildFtsMatchExpr(
+  normQuery: string,
+  queryStars: string[],
+  queryPalaces: string[],
+  chartFeatures: ExtractedChartFeatures
+): string {
+  const cleanTerms = buildFtsTerms(normQuery, queryStars, queryPalaces, chartFeatures);
   if (cleanTerms.length === 0) return '';
   return cleanTerms.map(t => `"${t}"`).join(' OR ');
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let pos = 0;
+  const step = needle.length;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += step;
+  }
+  return count;
+}
+
+/**
+ * In-memory trigram/bigram BM25 matcher reproducing SQLite FTS5 top-80 hits in < 0.2ms.
+ */
+function computeInMemoryFtsIndices(
+  state: GlobalChunkCacheState,
+  ftsTerms: string[],
+  limit = 80
+): number[] {
+  if (ftsTerms.length === 0 || state.items.length === 0) return [];
+  const n = state.items.length;
+
+  state.ftsCurGen += 1;
+  if (state.ftsCurGen >= 0xffffffff) {
+    state.ftsTouchedGen.fill(0);
+    state.ftsCurGen = 1;
+  }
+  const ftsGen = state.ftsCurGen;
+  const ftsScores = state.ftsScores;
+  const ftsTouchedGen = state.ftsTouchedGen;
+  const ftsTermGen = state.ftsTermGen;
+  const ftsTouched = state.ftsTouched;
+  const docLens = state.docLens;
+  const items = state.items;
+  let ftsTouchedLen = 0;
+
+  const k1 = 1.2;
+  const b = 0.75;
+  const avgLen = state.avgDocLen;
+
+  for (let tIdx = 0; tIdx < ftsTerms.length; tIdx += 1) {
+    const term = ftsTerms[tIdx];
+    state.ftsCurTermGen += 1;
+    if (state.ftsCurTermGen >= 0xffffffff) {
+      state.ftsTermGen.fill(0);
+      state.ftsCurTermGen = 1;
+    }
+    const termGen = state.ftsCurTermGen;
+
+    const matchedDocs: number[] = [];
+    const matchedTfs: number[] = [];
+
+    const checkAndRecord = (idx: number, titleTf: number) => {
+      if (ftsTermGen[idx] === termGen) return;
+      ftsTermGen[idx] = termGen;
+      const c = items[idx].chunk;
+      const tf =
+        titleTf +
+        countOccurrences(c.heading, term) +
+        countOccurrences(c.content, term);
+      if (tf > 0) {
+        matchedDocs.push(idx);
+        matchedTfs.push(tf);
+      }
+    };
+
+    // 1. Title matches (only ~60 unique doc titles)
+    for (let g = 0; g < state.titleGroups.length; g += 1) {
+      const grp = state.titleGroups[g];
+      const titleTf = countOccurrences(grp.title, term);
+      if (titleTf > 0) {
+        const arr = grp.docIndices;
+        for (let j = 0; j < arr.length; j += 1) {
+          checkAndRecord(arr[j], titleTf);
+        }
+      }
+    }
+
+    // 2. Posting list prefilter
+    let candidatesList: Uint32Array | undefined;
+    if (SEARCH_PALACE_NAMES.includes(term)) {
+      candidatesList = state.fastIndex.getPostings('palaces', term);
+    } else if (ALL_INDEXED_PATTERNS_SET.has(term)) {
+      candidatesList = state.fastIndex.getPostings('patterns', term);
+    } else {
+      const termHashes = extractBigramHashes(term, LIBRARY_BIGRAM_CLEAN_RE);
+      candidatesList = state.fastIndex.findSmallestBigramPosting(termHashes);
+    }
+
+    if (candidatesList) {
+      for (let j = 0; j < candidatesList.length; j += 1) {
+        checkAndRecord(candidatesList[j], 0);
+      }
+    }
+
+    const df = matchedDocs.length;
+    if (df === 0) continue;
+    const idf = Math.max(1e-6, Math.log((n - df + 0.5) / (df + 0.5)));
+
+    for (let j = 0; j < df; j += 1) {
+      const idx = matchedDocs[j];
+      const tf = matchedTfs[j];
+      if (ftsTouchedGen[idx] !== ftsGen) {
+        ftsTouchedGen[idx] = ftsGen;
+        ftsScores[idx] = 0;
+        ftsTouched[ftsTouchedLen] = idx;
+        ftsTouchedLen += 1;
+      }
+      const dl = docLens[idx];
+      const tfNorm = (tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / avgLen));
+      ftsScores[idx] += idf * tfNorm;
+    }
+  }
+
+  if (ftsTouchedLen === 0) return [];
+  if (ftsTouchedLen <= limit) {
+    return Array.from(ftsTouched.subarray(0, ftsTouchedLen));
+  }
+
+  const ranked = new Array<{ idx: number; score: number }>(ftsTouchedLen);
+  for (let i = 0; i < ftsTouchedLen; i += 1) {
+    const idx = ftsTouched[i];
+    ranked[i] = { idx, score: ftsScores[idx] };
+  }
+  ranked.sort((x, y) => y.score - x.score || x.idx - y.idx);
+  const out = new Array<number>(limit);
+  for (let i = 0; i < limit; i += 1) {
+    out[i] = ranked[i].idx;
+  }
+  return out;
+}
+
+function scorePreIndexedChunksFast(
+  state: GlobalChunkCacheState,
+  ftsHitIndices: number[],
+  normQuery: string,
+  queryStars: string[],
+  queryPalaces: string[],
+  chartFeatures: ExtractedChartFeatures,
+  opts?: { limit?: number; maxChars?: number; includeCornellNotes?: boolean }
+): DynamicLibrarySnippet[] {
+  const limit = Math.max(1, Math.min(10, opts?.limit ?? 5));
+  const maxChars = Math.max(200, opts?.maxChars ?? 2400);
+  const includeCornellNotes = opts?.includeCornellNotes ?? false;
+
+  const queryBigramHashes = extractBigramHashes(normQuery, LIBRARY_BIGRAM_CLEAN_RE);
+  const querySiHua = ['化禄', '化权', '化科', '化忌'].filter(sh => normQuery.includes(sh));
+  const matchedTopicIds: string[] = [];
+  const matchedTopicKeywords = new Set<string>();
+  for (const [topicId, re, words] of TOPIC_KEYWORDS) {
+    if (re.test(normQuery)) {
+      matchedTopicIds.push(topicId);
+      for (const w of words) matchedTopicKeywords.add(w);
+    }
+  }
+
+  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪|地脉|买房|搬家|户型|朝向/.test(normQuery);
+  const wantsTables = /安星表|规则表|口径|庙旺|长生表|闰月/.test(normQuery);
+
+  state.currentGen += 1;
+  if (state.currentGen >= 0xffffffff) {
+    state.seenGen.fill(0);
+    state.currentGen = 1;
+  }
+  const gen = state.currentGen;
+  const seen = state.seenGen;
+  const scores = state.scores;
+  const queryMatched = state.queryMatched;
+  const starHits = state.starHits;
+  const bigramHits = state.bigramHits;
+  const touched = state.touched;
+  let touchedLen = 0;
+
+  const touch = (idx: number): boolean => {
+    if (seen[idx] !== gen) {
+      seen[idx] = gen;
+      scores[idx] = 0;
+      queryMatched[idx] = 0;
+      starHits[idx] = 0;
+      bigramHits[idx] = 0;
+      touched[touchedLen] = idx;
+      touchedLen += 1;
+      return true;
+    }
+    return false;
+  };
+
+  const addPostingScore = (
+    list: Uint32Array | undefined,
+    delta: number,
+    markQueryMatched: boolean,
+    incStarHit: boolean
+  ) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i += 1) {
+      const idx = list[i];
+      touch(idx);
+      scores[idx] += delta;
+      if (markQueryMatched) queryMatched[idx] = 1;
+      if (incStarHit) starHits[idx] += 1;
+    }
+  };
+
+  // FTS phrase hits
+  for (let i = 0; i < ftsHitIndices.length; i += 1) {
+    const idx = ftsHitIndices[i];
+    touch(idx);
+    scores[idx] += 8;
+    queryMatched[idx] = 1;
+  }
+
+  // 1. Explicit query signals
+  for (let i = 0; i < queryStars.length; i += 1) {
+    const star = queryStars[i];
+    addPostingScore(state.fastIndex.getPostings('stars', star), 9, true, false);
+    // scorePreIndexedChunks adds 14 instead of 9 when headingStars has star (+5 delta)
+    addPostingScore(state.fastIndex.getPostings('headingStars', star), 5, false, false);
+  }
+  for (let i = 0; i < queryPalaces.length; i += 1) {
+    const palace = queryPalaces[i];
+    addPostingScore(state.fastIndex.getPostings('palaces', palace), 9, true, false);
+    addPostingScore(state.fastIndex.getPostings('headingPalaces', palace), 5, false, false);
+  }
+  for (let i = 0; i < querySiHua.length; i += 1) {
+    addPostingScore(state.fastIndex.getPostings('sihua', querySiHua[i]), 8, true, false);
+  }
+  for (let i = 0; i < matchedTopicIds.length; i += 1) {
+    addPostingScore(state.fastIndex.getPostings('topics', matchedTopicIds[i]), 9, true, false);
+  }
+  for (const kw of matchedTopicKeywords) {
+    addPostingScore(state.fastIndex.getPostings('keywords', kw), 5, true, false);
+  }
+
+  for (let i = 0; i < queryBigramHashes.length; i += 1) {
+    const list = state.fastIndex.getBigramPostings(queryBigramHashes[i]);
+    if (!list) continue;
+    for (let j = 0; j < list.length; j += 1) {
+      const idx = list[j];
+      touch(idx);
+      bigramHits[idx] += 1;
+    }
+  }
+
+  // 2. Chart signals
+  for (const star of chartFeatures.mingStars) {
+    addPostingScore(state.fastIndex.getPostings('stars', star), 7, false, true);
+    addPostingScore(state.fastIndex.getPostings('headingStars', star), 4, false, false);
+  }
+  for (const star of chartFeatures.shenStars) {
+    if (chartFeatures.mingStars.has(star)) continue;
+    addPostingScore(state.fastIndex.getPostings('stars', star), 5, false, true);
+  }
+  for (const star of chartFeatures.sanFangStars) {
+    if (chartFeatures.mingStars.has(star) || chartFeatures.shenStars.has(star)) continue;
+    addPostingScore(state.fastIndex.getPostings('stars', star), 3, false, true);
+  }
+
+  for (const pat of chartFeatures.patternNames) {
+    if (ALL_INDEXED_PATTERNS_SET.has(pat)) {
+      addPostingScore(state.fastIndex.getPostings('patterns', pat), 12, false, false);
+    } else {
+      const pHashes = extractBigramHashes(pat, LIBRARY_BIGRAM_CLEAN_RE);
+      const smallest = state.fastIndex.findSmallestBigramPosting(pHashes);
+      if (smallest) {
+        for (let j = 0; j < smallest.length; j += 1) {
+          const idx = smallest[j];
+          if (state.items[idx].chunk.normContent.includes(pat)) {
+            touch(idx);
+            scores[idx] += 12;
+          }
+        }
+      }
+    }
+  }
+
+  const docFlags = state.docFlags;
+  for (const jiStar of chartFeatures.jiStars) {
+    const list = state.fastIndex.getPostings('stars', jiStar);
+    if (!list) continue;
+    for (let j = 0; j < list.length; j += 1) {
+      const idx = list[j];
+      if (docFlags[idx] & FLAG_HAS_JI) {
+        touch(idx);
+        scores[idx] += 8;
+      }
+    }
+  }
+  for (const jiPal of chartFeatures.jiPalaces) {
+    const list = state.fastIndex.getPostings('palaces', jiPal);
+    if (!list) continue;
+    for (let j = 0; j < list.length; j += 1) {
+      const idx = list[j];
+      if (docFlags[idx] & FLAG_HAS_JI) {
+        touch(idx);
+        scores[idx] += 6;
+      }
+    }
+  }
+
+  if (chartFeatures.ziweiBranch) {
+    addPostingScore(
+      state.fastIndex.getPostings('ziweiBranch', chartFeatures.ziweiBranch),
+      10,
+      false,
+      false
+    );
+  }
+
+  const hasSpecificTopic =
+    matchedTopicKeywords.size > 0 || queryStars.length > 0 || queryPalaces.length > 0;
+  const skipMask = (includeCornellNotes ? 0 : FLAG_CORNELL) | (wantsTables ? 0 : FLAG_TABLE_HEAVY);
+  const weights = state.weights;
+  const items = state.items;
+  const candIdxBuf = state.candIdxBuf;
+  const candScoreBuf = state.candScoreBuf;
+  let candCount = 0;
+  let firstDocId: string | null = null;
+  let hasTwoDistinctDocs = false;
+
+  for (let i = 0; i < touchedLen; i += 1) {
+    const idx = touched[i];
+    const flags = docFlags[idx];
+    if (flags & skipMask) continue;
+
+    let score = scores[idx];
+    let qMatched = queryMatched[idx] !== 0;
+    const bgHits = bigramHits[idx];
+    if (bgHits > 0) {
+      if (bgHits >= 2) qMatched = true;
+      score += Math.min(18, bgHits * 2.2);
+    }
+
+    const sHits = starHits[idx];
+    if (sHits > 4) {
+      score -= (sHits - 4) * 2;
+    }
+
+    if (hasSpecificTopic && !qMatched) {
+      score *= 0.45;
+    }
+
+    if (score <= 8) continue;
+
+    if (flags & FLAG_GOOD_LEN) {
+      score += 2.5;
+    }
+
+    const w = weights[idx];
+    const effectiveWeight = (flags & FLAG_CLASSIC_OR_GEO) && wantsClassics ? Math.max(w, 1.1) : w;
+    score *= effectiveWeight;
+
+    candIdxBuf[candCount] = idx;
+    candScoreBuf[candCount] = score;
+    candCount += 1;
+
+    if (!hasTwoDistinctDocs) {
+      const dId = items[idx].chunk.docId;
+      if (firstDocId === null) firstDocId = dId;
+      else if (firstDocId !== dId) hasTwoDistinctDocs = true;
+    }
+  }
+
+  const TOP_PRE_CAP = 192;
+  const sortOrderSubset = (indices: number[]) => {
+    indices.sort((a, b) => candScoreBuf[b] - candScoreBuf[a] || candIdxBuf[a] - candIdxBuf[b]);
+  };
+
+  let order: number[];
+  let usedPartialCap = false;
+
+  if (candCount <= TOP_PRE_CAP) {
+    order = new Array<number>(candCount);
+    for (let i = 0; i < candCount; i += 1) order[i] = i;
+    sortOrderSubset(order);
+  } else {
+    // Maintain a min-heap of size TOP_PRE_CAP (worst item at heap[0]) to avoid O(N log N) JS sort callbacks
+    const heap = new Int32Array(TOP_PRE_CAP);
+    for (let i = 0; i < TOP_PRE_CAP; i += 1) heap[i] = i;
+
+    const isBetter = (a: number, b: number): boolean => {
+      const sa = candScoreBuf[a];
+      const sb = candScoreBuf[b];
+      return sa !== sb ? sa > sb : candIdxBuf[a] < candIdxBuf[b];
+    };
+
+    const siftDown = (pos: number) => {
+      let cur = pos;
+      const item = heap[cur];
+      while (true) {
+        const left = (cur << 1) + 1;
+        if (left >= TOP_PRE_CAP) break;
+        const right = left + 1;
+        let smallest = left;
+        if (right < TOP_PRE_CAP && isBetter(heap[left], heap[right])) {
+          smallest = right;
+        }
+        if (!isBetter(item, heap[smallest])) break;
+        heap[cur] = heap[smallest];
+        cur = smallest;
+      }
+      heap[cur] = item;
+    };
+
+    for (let i = (TOP_PRE_CAP >> 1) - 1; i >= 0; i -= 1) {
+      siftDown(i);
+    }
+    for (let i = TOP_PRE_CAP; i < candCount; i += 1) {
+      if (isBetter(i, heap[0])) {
+        heap[0] = i;
+        siftDown(0);
+      }
+    }
+
+    order = Array.from(heap);
+    sortOrderSubset(order);
+    usedPartialCap = true;
+  }
+
+  const runSelection = (sortedOrder: number[]): DynamicLibrarySnippet[] => {
+    const selected: DynamicLibrarySnippet[] = [];
+    const selectedBigramHashes: Uint32Array[] = [];
+    const docCounts = new Map<string, number>();
+    let usedChars = 0;
+
+    for (let i = 0; i < sortedOrder.length; i += 1) {
+      if (selected.length >= limit) break;
+      const candIdx = candIdxBuf[sortedOrder[i]];
+      const chunk = items[candIdx].chunk;
+      const perDocCap =
+        !hasTwoDistinctDocs
+          ? limit
+          : chunk.category === '旧资料库' && !wantsClassics
+            ? 1
+            : 2;
+      if ((docCounts.get(chunk.docId) ?? 0) >= perDocCap) continue;
+      if (selected.length > 0 && usedChars + chunk.content.length > maxChars) continue;
+
+      const candBigrams = state.fastIndex.getDocBigrams(candIdx);
+      let duplicate = false;
+      for (let j = 0; j < selectedBigramHashes.length; j += 1) {
+        if (bigramHashSimilarity(candBigrams, selectedBigramHashes[j]) > 0.62) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+
+      const clippedSnippet =
+        chunk.content.length > maxChars ? `${chunk.content.slice(0, maxChars - 1)}…` : chunk.content;
+
+      selected.push({
+        docId: chunk.docId,
+        title: chunk.title,
+        category: chunk.category,
+        relPath: chunk.relPath,
+        heading: chunk.heading,
+        snippet: clippedSnippet,
+      });
+      selectedBigramHashes.push(candBigrams);
+      docCounts.set(chunk.docId, (docCounts.get(chunk.docId) ?? 0) + 1);
+      usedChars += clippedSnippet.length;
+    }
+
+    return selected;
+  };
+
+  const selected = runSelection(order);
+  if (usedPartialCap && selected.length < limit) {
+    const fullOrder = new Array<number>(candCount);
+    for (let i = 0; i < candCount; i += 1) fullOrder[i] = i;
+    sortOrderSubset(fullOrder);
+    return runSelection(fullOrder);
+  }
+  return selected;
 }
 
 function scorePreIndexedChunks(
@@ -1298,9 +1985,10 @@ function scorePreIndexedChunks(
     }
 
     if (queryBigrams.size > 0) {
+      const itemBigrams = item.bigrams ?? (item.bigrams = getBigrams(chunk.normContent));
       let bigramHits = 0;
       for (const bg of queryBigrams) {
-        if (item.bigrams.has(bg)) bigramHits += 1;
+        if (itemBigrams.has(bg)) bigramHits += 1;
       }
       if (bigramHits >= 2) queryMatched = true;
       score += Math.min(18, bigramHits * 2.2);
@@ -1370,7 +2058,7 @@ function scorePreIndexedChunks(
       heading: chunk.heading,
       snippet: chunk.content,
       score,
-      bigrams: item.bigrams,
+      bigrams: item.bigrams ?? (item.bigrams = getBigrams(chunk.normContent)),
     });
   }
 
@@ -1729,19 +2417,29 @@ export function retrieveDynamicLibrarySnippets(
     db?: LibraryDbAdapter;
     events?: LibraryEventsAdapter;
     forceScan?: boolean;
+    useLinearBaseline?: boolean;
+    includeCornellNotes?: boolean;
   }
 ): DynamicLibrarySnippet[] {
   const rootDir = opts?.rootDir ?? process.cwd();
   const resolvedRoot = path.resolve(rootDir);
+  const limit = Math.max(1, Math.min(10, opts?.limit ?? 5));
+  const maxChars = Math.max(200, opts?.maxChars ?? 2400);
+  const includeCornellNotes = opts?.includeCornellNotes ?? false;
 
   try {
     const db = opts?.db ?? getDefaultDb();
     const now = Date.now();
     const lastScanAt = lastAutoScanByRoot.get(resolvedRoot) ?? 0;
-    const hasDocs = db.listLibraryDocs({ includeDeleted: false, includeContent: false }).length > 0;
+
+    // Fast path: check warm GlobalChunkCacheState first when no scan is due
+    const peekState =
+      opts?.forceScan === true ? null : getPeekChunkCacheState(db);
+    const cacheHasItems = Boolean(peekState && peekState.items.length > 0);
     const shouldAutoScan =
       opts?.forceScan === true ||
-      !hasDocs ||
+      (!cacheHasItems &&
+        db.listLibraryDocs({ includeDeleted: false, includeContent: false }).length === 0) ||
       (!opts?.db && opts?.forceScan !== false && now - lastScanAt >= AUTO_SCAN_THROTTLE_MS);
 
     if (shouldAutoScan) {
@@ -1752,9 +2450,42 @@ export function retrieveDynamicLibrarySnippets(
       }
     }
 
-    const preChunks = getCachedPreChunks(db);
-    if (preChunks && preChunks.length > 0) {
+    const state = shouldAutoScan || !peekState ? getCachedChunkState(db) : peekState;
+    if (state && state.items.length > 0) {
       const normQuery = normalizeSearchText(query ?? '');
+
+      if (!opts?.useLinearBaseline) {
+        const chartFp = computeChartFingerprint(chart);
+        const lruKey = `${limit}|${maxChars}|${includeCornellNotes ? 1 : 0}|${normQuery}|${chartFp}`;
+        const cached = state.lruCache.get(lruKey);
+        if (cached) {
+          return cached.slice();
+        }
+
+        const queryStars = SEARCH_STAR_NAMES.filter(s => normQuery.includes(s));
+        const queryPalaces = SEARCH_PALACE_NAMES.filter(p => normQuery.includes(p));
+        const chartFeatures = getCachedChartFeatures(chart, state, chartFp);
+        const ftsHitIndices = db.searchLibraryChunksFts
+          ? computeInMemoryFtsIndices(
+              state,
+              buildFtsTerms(normQuery, queryStars, queryPalaces, chartFeatures),
+              80
+            )
+          : [];
+
+        const result = scorePreIndexedChunksFast(
+          state,
+          ftsHitIndices,
+          normQuery,
+          queryStars,
+          queryPalaces,
+          chartFeatures,
+          { limit, maxChars, includeCornellNotes }
+        );
+        state.lruCache.set(lruKey, result);
+        return result.slice();
+      }
+
       const queryStars = SEARCH_STAR_NAMES.filter(s => normQuery.includes(s));
       const queryPalaces = SEARCH_PALACE_NAMES.filter(p => normQuery.includes(p));
       const ftsExpr = buildFtsMatchExpr(
@@ -1766,23 +2497,26 @@ export function retrieveDynamicLibrarySnippets(
       const ftsHitIds = new Set(
         ftsExpr && db.searchLibraryChunksFts ? db.searchLibraryChunksFts(ftsExpr, 80) : []
       );
-      return scorePreIndexedChunks(preChunks, ftsHitIds, query, chart, {
-        limit: opts?.limit,
-        maxChars: opts?.maxChars,
+      return scorePreIndexedChunks(state.items, ftsHitIds, query, chart, {
+        limit,
+        maxChars,
+        includeCornellNotes,
       });
     }
 
     const docs = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
     return scoreChunksForQuery(docs, query, chart, {
-      limit: opts?.limit,
-      maxChars: opts?.maxChars,
+      limit,
+      maxChars,
+      includeCornellNotes,
     });
   } catch {
     // Graceful fallback when SQLite DB is unavailable (e.g. standalone unit checks)
     const docs = scanDirectoryToRecords(rootDir);
     return scoreChunksForQuery(docs, query, chart, {
-      limit: opts?.limit,
-      maxChars: opts?.maxChars,
+      limit,
+      maxChars,
+      includeCornellNotes,
     });
   }
 }

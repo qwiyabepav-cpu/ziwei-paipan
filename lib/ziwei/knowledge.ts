@@ -1,5 +1,12 @@
 import indexJson from './knowledge-index.json';
 import { BRANCHES } from './constants';
+import {
+  FastInvertedIndex,
+  FastLruCache,
+  bigramHashSimilarity,
+  computeChartFingerprint,
+  extractBigramHashes,
+} from './fast-search';
 import { detectPatterns } from './patterns';
 import type { ChartViewMode } from './context';
 import type { ZiweiChart } from './types';
@@ -57,6 +64,7 @@ export interface RetrieveOptions {
   view?: ChartViewMode;
   limit?: number;
   maxChars?: number;
+  useLinearBaseline?: boolean;
 }
 
 const KNOWLEDGE_INDEX = indexJson as KnowledgeIndex;
@@ -396,16 +404,51 @@ export function getKnowledgeIndex(): KnowledgeIndex {
   return KNOWLEDGE_INDEX;
 }
 
-/**
- * 基于当前命盘特征与提问意图，从康奈尔笔记知识库中检索 12–18 条高纯度倪师原话与相似命例。
- */
-export function retrieveKnowledge(chart: ZiweiChart, options?: RetrieveOptions): KnowledgeEntry[] {
-  const limit = Math.max(12, Math.min(18, options?.limit ?? 15));
-  const maxChars = options?.maxChars ?? 4600;
-  const query = options?.query ?? '';
+const TRANSIT_KEYWORD_RE = /斗君|流月|流日/;
+const TRANSIT_KEYWORD_TAG = '斗君流月流日';
 
+interface KnowledgeFastSearchState {
+  index: FastInvertedIndex;
+  lruCache: FastLruCache<KnowledgeEntry[]>;
+  chartSigCache: FastLruCache<ChartSignals>;
+}
+
+let cachedKnowledgeSearchState: KnowledgeFastSearchState | null = null;
+
+function getKnowledgeSearchState(): KnowledgeFastSearchState {
+  if (cachedKnowledgeSearchState) return cachedKnowledgeSearchState;
+
+  const docs = KNOWLEDGE_INDEX.entries.map(entry => ({
+    stars: entry.tags.stars,
+    palaces: entry.tags.palaces,
+    sihua: entry.tags.sihua,
+    topics: entry.tags.topics,
+    tiers: [entry.tier],
+    patterns: entry.tags.patterns,
+    ziweiBranch: entry.tags.ziweiBranches,
+    keywords: TRANSIT_KEYWORD_RE.test(`${entry.section} ${entry.question ?? ''} ${entry.content}`)
+      ? [TRANSIT_KEYWORD_TAG]
+      : undefined,
+    bigramHashes: extractBigramHashes(entry.content),
+  }));
+
+  cachedKnowledgeSearchState = {
+    index: new FastInvertedIndex(docs),
+    lruCache: new FastLruCache<KnowledgeEntry[]>(256),
+    chartSigCache: new FastLruCache<ChartSignals>(64),
+  };
+  return cachedKnowledgeSearchState;
+}
+
+function retrieveKnowledgeLinear(
+  chart: ZiweiChart,
+  limit: number,
+  maxChars: number,
+  query: string,
+  view?: ChartViewMode,
+): KnowledgeEntry[] {
   const chartSig = extractChartSignals(chart);
-  const querySig = extractQuerySignals(query, options?.view);
+  const querySig = extractQuerySignals(query, view);
 
   const scored = KNOWLEDGE_INDEX.entries
     .map(entry => {
@@ -453,7 +496,6 @@ export function retrieveKnowledge(chart: ZiweiChart, options?: RetrieveOptions):
     totalChars += entry.content.length + (entry.question?.length ?? 0);
   };
 
-  // 先保底选入 1–2 条高相关「处世心法」支撑建议段
   let wisdomReserved = 0;
   for (const item of scored) {
     if (item.entry.tier !== 'wisdom') continue;
@@ -463,14 +505,12 @@ export function retrieveKnowledge(chart: ZiweiChart, options?: RetrieveOptions):
     if (wisdomReserved >= 2) break;
   }
 
-  // 主循环填充到 limit，兼顾字符预算与至少 12 条的保底数量
   for (const item of scored) {
     if (selected.length >= limit) break;
     if (!canPick(item.entry, true)) continue;
     commit(item.entry);
   }
 
-  // 若高分条目预算略紧导致不足 12 条，放宽预算限制补足至 12 条
   if (selected.length < 12) {
     for (const item of scored) {
       if (selected.length >= 12) break;
@@ -480,6 +520,180 @@ export function retrieveKnowledge(chart: ZiweiChart, options?: RetrieveOptions):
   }
 
   return selected;
+}
+
+/**
+ * 基于当前命盘特征与提问意图，从康奈尔笔记知识库中检索 12–18 条高纯度倪师原话与相似命例。
+ */
+export function retrieveKnowledge(chart: ZiweiChart, options?: RetrieveOptions): KnowledgeEntry[] {
+  const limit = Math.max(12, Math.min(18, options?.limit ?? 15));
+  const maxChars = options?.maxChars ?? 4600;
+  const query = options?.query ?? '';
+  const view = options?.view;
+
+  if (options?.useLinearBaseline) {
+    return retrieveKnowledgeLinear(chart, limit, maxChars, query, view);
+  }
+
+  const state = getKnowledgeSearchState();
+  const chartFp = computeChartFingerprint(chart);
+  const cacheKey = `${limit}|${maxChars}|${view ?? ''}|${query}|${chartFp}`;
+  const cached = state.lruCache.get(cacheKey);
+  if (cached) {
+    return cached.slice();
+  }
+
+  let chartSig = state.chartSigCache.get(chartFp);
+  if (!chartSig) {
+    chartSig = extractChartSignals(chart);
+    state.chartSigCache.set(chartFp, chartSig);
+  }
+  const querySig = extractQuerySignals(query, view);
+
+  const candidateStars = new Set<string>([
+    ...chartSig.mingStars,
+    ...chartSig.shenStars,
+    ...chartSig.sanFangStars,
+    ...chartSig.jiStarNames,
+    ...querySig.stars,
+  ]);
+  const candidatePalaces = new Set<string>([
+    ...querySig.palaces,
+    ...chartSig.jiPalaceNames,
+  ]);
+  if (querySig.topics.has('love')) {
+    candidatePalaces.add('夫妻宫');
+    candidatePalaces.add('福德宫');
+  }
+  if (querySig.topics.has('career')) {
+    candidatePalaces.add('官禄宫');
+  }
+  if (querySig.topics.has('wealth')) {
+    candidatePalaces.add('财帛宫');
+    candidatePalaces.add('田宅宫');
+  }
+  if (chartSig.hasEmptyMing) {
+    candidatePalaces.add('命宫');
+  }
+
+  const candidateSiHua = new Set<string>(querySig.sihua);
+  if (chartSig.jiStarNames.size > 0 || chartSig.jiPalaceNames.size > 0) {
+    candidateSiHua.add('化忌');
+  }
+
+  const candidatePatterns = new Set<string>([
+    ...chartSig.patternSignals,
+    ...querySig.patterns,
+  ]);
+
+  const keywords =
+    view === 'liuyue' || view === 'liuri' || view === 'liushi'
+      ? [TRANSIT_KEYWORD_TAG]
+      : undefined;
+
+  const candidateIndices = state.index.collectCandidates({
+    tiers: ['wisdom'],
+    ziweiBranch: chartSig.ziweiBranch,
+    stars: candidateStars,
+    palaces: candidatePalaces,
+    sihua: candidateSiHua,
+    topics: querySig.topics,
+    patterns: candidatePatterns,
+    keywords,
+  });
+
+  const entries = KNOWLEDGE_INDEX.entries;
+  const scored: Array<{ docIdx: number; entry: KnowledgeEntry; score: number }> = [];
+  for (let i = 0; i < candidateIndices.length; i += 1) {
+    const docIdx = candidateIndices[i];
+    const entry = entries[docIdx];
+    const { score, eligibleCase } = scoreEntry(entry, chartSig, querySig);
+    if (eligibleCase && score > 2) {
+      scored.push({ docIdx, entry, score });
+    }
+  }
+
+  // Fallback for sparse synthetic charts if fewer than 12 candidates cleared score > 2
+  if (scored.length < 12) {
+    const seen = new Set(candidateIndices);
+    for (let docIdx = 0; docIdx < entries.length; docIdx += 1) {
+      if (seen.has(docIdx)) continue;
+      const entry = entries[docIdx];
+      const { score, eligibleCase } = scoreEntry(entry, chartSig, querySig);
+      if (eligibleCase && score > 2) {
+        scored.push({ docIdx, entry, score });
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.docIdx - b.docIdx);
+
+  const selected: KnowledgeEntry[] = [];
+  const selectedIds = new Set<string>();
+  const selectedBigramHashes: Uint32Array[] = [];
+  const sectionCounts = new Map<string, number>();
+  const episodeCounts = new Map<string, number>();
+  let caseCount = 0;
+  let totalChars = 0;
+
+  const canPick = (docIdx: number, entry: KnowledgeEntry, enforceBudget: boolean): boolean => {
+    if (selectedIds.has(entry.id)) return false;
+    if (entry.tier === 'case' && caseCount >= 2) return false;
+    const secKey = `${entry.episode}::${entry.section}`;
+    if ((sectionCounts.get(secKey) ?? 0) >= 2) return false;
+    if ((episodeCounts.get(entry.episode) ?? 0) >= 5) return false;
+
+    const entryCost = entry.content.length + (entry.question?.length ?? 0);
+    if (enforceBudget && selected.length >= 12 && totalChars + entryCost > maxChars) {
+      return false;
+    }
+
+    const bg = state.index.getDocBigrams(docIdx);
+    for (let i = 0; i < selectedBigramHashes.length; i += 1) {
+      if (bigramHashSimilarity(bg, selectedBigramHashes[i]) > 0.65) return false;
+    }
+    return true;
+  };
+
+  const commit = (docIdx: number, entry: KnowledgeEntry) => {
+    selected.push(entry);
+    selectedIds.add(entry.id);
+    selectedBigramHashes.push(state.index.getDocBigrams(docIdx));
+    const secKey = `${entry.episode}::${entry.section}`;
+    sectionCounts.set(secKey, (sectionCounts.get(secKey) ?? 0) + 1);
+    episodeCounts.set(entry.episode, (episodeCounts.get(entry.episode) ?? 0) + 1);
+    if (entry.tier === 'case') caseCount += 1;
+    totalChars += entry.content.length + (entry.question?.length ?? 0);
+  };
+
+  // 先保底选入 1–2 条高相关「处世心法」支撑建议段
+  let wisdomReserved = 0;
+  for (const item of scored) {
+    if (item.entry.tier !== 'wisdom') continue;
+    if (!canPick(item.docIdx, item.entry, false)) continue;
+    commit(item.docIdx, item.entry);
+    wisdomReserved += 1;
+    if (wisdomReserved >= 2) break;
+  }
+
+  // 主循环填充到 limit，兼顾字符预算与至少 12 条的保底数量
+  for (const item of scored) {
+    if (selected.length >= limit) break;
+    if (!canPick(item.docIdx, item.entry, true)) continue;
+    commit(item.docIdx, item.entry);
+  }
+
+  // 若高分条目预算略紧导致不足 12 条，放宽预算限制补足至 12 条
+  if (selected.length < 12) {
+    for (const item of scored) {
+      if (selected.length >= 12) break;
+      if (!canPick(item.docIdx, item.entry, false)) continue;
+      commit(item.docIdx, item.entry);
+    }
+  }
+
+  state.lruCache.set(cacheKey, selected);
+  return selected.slice();
 }
 
 export function toKnowledgeCitations(entries: KnowledgeEntry[]): KnowledgeCitation[] {
