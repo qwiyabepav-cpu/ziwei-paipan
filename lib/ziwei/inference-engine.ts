@@ -1,7 +1,10 @@
 import { BRANCHES, SI_HUA_TABLE, STEMS } from './constants';
 import { detectPatterns } from './patterns';
+import { evaluateStarSystems, type StarSystemMatch } from './star-systems';
 import { computeTransitInfo, formatLunarMonth, type TimeView } from './transit';
 import type { DaXian, Palace, SiHua, Star, ZiweiChart } from './types';
+
+export type { StarSystemMatch };
 
 export interface InferenceOptions {
   view?: TimeView;
@@ -82,6 +85,7 @@ export interface MasterDiagnosis {
   personaContrast: PersonaContrast;
   calibrationClues: string[];
   hardJudgments: HardJudgmentItem[];
+  starSystemVerdicts?: StarSystemMatch[];
 }
 
 const SI_HUA_ORDER: readonly SiHua[] = ['禄', '权', '科', '忌'];
@@ -1076,6 +1080,7 @@ export function analyzeChartDeep(chart: ZiweiChart, options?: InferenceOptions):
   const patternAudits = auditPatterns(chart, palaceByBranch);
   const personaContrast = buildPersonaContrast(chart, palaceByBranch);
   const { clues, judgments } = buildCalibrationAndHardJudgments(chart, palaceByBranch, clampings);
+  const starSystemVerdicts = evaluateStarSystems(chart);
 
   return {
     clampings,
@@ -1087,6 +1092,7 @@ export function analyzeChartDeep(chart: ZiweiChart, options?: InferenceOptions):
     personaContrast,
     calibrationClues: clues,
     hardJudgments: judgments,
+    starSystemVerdicts,
   };
 }
 
@@ -1178,6 +1184,18 @@ export function formatMasterDiagnosis(diag: MasterDiagnosis): string {
     }
   } else {
     lines.push('   - 三方主星平稳，重看大限流年四化引动');
+  }
+
+  lines.push('8. 【天机道星系断语】（十四主星/双星/煞星/男女庙陷专条）：');
+  if (diag.starSystemVerdicts && diag.starSystemVerdicts.length > 0) {
+    for (const m of diag.starSystemVerdicts.slice(0, 10)) {
+      const polLabel = m.polarity === 'warning' ? '警示' : m.polarity === 'auspicious' ? '吉格' : '中性';
+      lines.push(
+        `   - [${polLabel}·${m.name}] ${m.palaceName}[${m.ganzhi}]${m.borrowed ? '(借对宫)' : ''}：${m.verdict}（${m.source}）`
+      );
+    }
+  } else {
+    lines.push('   - 三方未触及特例专条，直取命身三方主星庙陷与四化叠宫断');
   }
 
   return lines.join('\n');
