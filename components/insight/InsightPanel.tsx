@@ -8,6 +8,8 @@ import { generateChart } from '@/lib/ziwei/algorithm';
 import { formToBirthInfo } from '@/lib/ziwei/share';
 import type { HistoryEntry } from '@/lib/ziwei/history';
 import type { SynastryRelation } from '@/lib/ziwei/synastry';
+import type { RedTeamAuditResult } from '@/lib/ziwei/redteam-audit';
+import type { CouncilMode, CouncilStageEvent } from '@/lib/server/council';
 import type { ChatMessageStored } from '@/lib/sync/types';
 import { buildProfileChartKey } from '@/lib/sync/types';
 import { BRANCHES } from '@/lib/ziwei/constants';
@@ -19,7 +21,11 @@ import SancaiDrawer from '@/components/insight/SancaiDrawer';
 import SynastryDrawer from '@/components/insight/SynastryDrawer';
 
 // ─── 类型 ────────────────────────────────────────────────
-type Message = ChatMessageStored;
+type Message = ChatMessageStored & {
+  audit?: RedTeamAuditResult;
+};
+
+const INTERPRET_MODE_STORAGE_KEY = 'ziwei_interpret_mode';
 
 export interface FocusState {
   type: 'palace' | 'star' | 'sihua' | 'pattern';
@@ -402,6 +408,196 @@ function SourcesBar({ sources }: { sources: KnowledgeCitation[] }) {
   );
 }
 
+/** 默认折叠的 0-token 红队审计结果徽章，点击展开硬伤与提示明细 */
+function AuditBadge({ audit }: { audit: RedTeamAuditResult }) {
+  const [expanded, setExpanded] = useState(false);
+  const hasErrors = audit.errors.length > 0;
+  const hasWarnings = audit.warnings.length > 0;
+  const accentColor = hasErrors
+    ? 'var(--seal)'
+    : hasWarnings
+      ? 'var(--ac-dim)'
+      : 'var(--lu)';
+  const accentBg = hasErrors
+    ? 'rgba(166,52,41,0.08)'
+    : hasWarnings
+      ? 'var(--ac-bg)'
+      : 'rgba(42,110,73,0.08)';
+  const accentBdr = hasErrors
+    ? 'rgba(166,52,41,0.28)'
+    : hasWarnings
+      ? 'var(--ac-bdr)'
+      : 'rgba(42,110,73,0.28)';
+
+  const items = [
+    ...audit.errors.map(e => ({ ...e, kind: 'error' as const })),
+    ...audit.warnings.map(w => ({ ...w, kind: 'warning' as const })),
+  ];
+
+  return (
+    <div style={{ marginTop: '8px' }}>
+      <button
+        type="button"
+        onClick={() => setExpanded(v => !v)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '4px 10px',
+          borderRadius: 'var(--r-sm)',
+          border: `1px solid ${accentBdr}`,
+          background: accentBg,
+          color: accentColor,
+          fontSize: '11px',
+          cursor: 'pointer',
+          transition: 'opacity 0.14s',
+        }}
+      >
+        <span style={{ fontWeight: 700 }}>{audit.passed ? '审' : '警'}</span>
+        <span>
+          红队审计 {audit.score}分 · {audit.passed ? '通过' : '拦截'} / {audit.errors.length}项硬伤 / {audit.warnings.length}条提示
+        </span>
+        <span style={{ fontSize: '10px', opacity: 0.75 }}>{expanded ? '▴' : '▾'}</span>
+      </button>
+
+      {expanded && (
+        <div
+          style={{
+            marginTop: '6px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            padding: '8px 10px',
+            borderRadius: 'var(--r-sm)',
+            background: 'var(--bg-0)',
+            border: '1px solid var(--bdr)',
+          }}
+        >
+          <div style={{ fontSize: '11px', color: 'var(--tx-2)', fontWeight: 500 }}>
+            {audit.summary}
+          </div>
+          {items.length === 0 ? (
+            <div style={{ fontSize: '11px', color: 'var(--lu)' }}>
+              星曜庙陷、四化飞星、下一大限风险护栏、巴纳姆黑名单、流派边界与医疗红线均未检出异常。
+            </div>
+          ) : (
+            items.map((item, idx) => {
+              const isErr = item.kind === 'error';
+              return (
+                <div
+                  key={`${item.code}-${idx}`}
+                  style={{
+                    background: 'var(--surface)',
+                    border: `1px solid ${isErr ? 'rgba(166,52,41,0.28)' : 'var(--bdr-med)'}`,
+                    borderRadius: 'var(--r-sm)',
+                    padding: '6px 9px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        color: isErr ? 'var(--seal)' : 'var(--ac-dim)',
+                        background: isErr ? 'rgba(166,52,41,0.08)' : 'var(--ac-bg)',
+                        border: `1px solid ${isErr ? 'rgba(166,52,41,0.24)' : 'var(--ac-bdr)'}`,
+                        borderRadius: '2px',
+                        padding: '0 5px',
+                        lineHeight: '16px',
+                      }}
+                    >
+                      {isErr ? '硬伤' : '提示'}
+                    </span>
+                    <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--tx-3)' }}>
+                      {item.code}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '11.5px', lineHeight: 1.55, color: 'var(--tx-1)' }}>
+                    {item.message}
+                  </div>
+                  {item.excerpt && (
+                    <div style={{ fontSize: '11px', color: 'var(--tx-3)', marginTop: '2px' }}>
+                      片段：{item.excerpt}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 宗师会诊 6 阶段实时进度条 */
+function CouncilStageStrip({ stage }: { stage: CouncilStageEvent }) {
+  const isFallback = stage.status === 'fallback';
+  const isRepaired = stage.status === 'repaired';
+  const isDone = stage.status === 'done';
+  const color = isFallback
+    ? 'var(--ac-dim)'
+    : isRepaired
+      ? 'var(--lu)'
+      : isDone
+        ? 'var(--lu)'
+        : 'var(--ac-dim)';
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '5px',
+        padding: '7px 10px',
+        marginBottom: '8px',
+        borderRadius: 'var(--r-sm)',
+        background: 'var(--bg-0)',
+        border: '1px solid var(--ac-bdr)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '11.5px', color }}>
+        {stage.status === 'running' ? (
+          <TaijiIcon size={13} spin style={{ color: 'var(--ac)', flexShrink: 0 }} />
+        ) : (
+          <span style={{ fontWeight: 700, flexShrink: 0 }}>
+            {isFallback ? '!' : isRepaired ? '修' : '✓'}
+          </span>
+        )}
+        <span style={{ fontWeight: 600 }}>
+          阶段 {stage.stage}/{stage.total}
+        </span>
+        <span style={{ color: 'var(--tx-2)' }}>{stage.label}</span>
+      </div>
+      <div style={{ display: 'flex', gap: '3px' }}>
+        {Array.from({ length: stage.total }).map((_, idx) => {
+          const stepNum = idx + 1;
+          const active = stepNum < stage.stage || (stepNum === stage.stage && (isDone || isRepaired));
+          const current = stepNum === stage.stage && !isDone && !isRepaired;
+          return (
+            <div
+              key={stepNum}
+              style={{
+                flex: 1,
+                height: '3px',
+                borderRadius: '2px',
+                background: active
+                  ? 'var(--ac)'
+                  : current
+                    ? isFallback
+                      ? 'var(--seal)'
+                      : 'var(--ac-bdr)'
+                    : 'var(--bdr-med)',
+                transition: 'background-color 0.2s',
+              }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ─── 主组件 ──────────────────────────────────────────────
 interface InsightPanelProps {
   chart: ZiweiChart;
@@ -440,6 +636,8 @@ export default function InsightPanel({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [mode, setMode] = useState<CouncilMode>('fast');
+  const [councilStage, setCouncilStage] = useState<CouncilStageEvent | null>(null);
   const [activeTopic, setActiveTopic] = useState<string>('overview');
   const [error, setError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -473,9 +671,26 @@ export default function InsightPanel({
 
   useEffect(() => {
     mountedRef.current = true;
+    try {
+      const savedMode = window.localStorage.getItem(INTERPRET_MODE_STORAGE_KEY);
+      if (savedMode === 'council' || savedMode === 'fast') {
+        setMode(savedMode);
+      }
+    } catch {
+      // ignore storage errors
+    }
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const handleModeChange = useCallback((nextMode: CouncilMode) => {
+    setMode(nextMode);
+    try {
+      window.localStorage.setItem(INTERPRET_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   useEffect(() => {
@@ -544,6 +759,7 @@ export default function InsightPanel({
       setError(false);
       setErrorMessage('');
       setThinking(false);
+      setCouncilStage(null);
       const apiMessages = baseMessagesWithUser.map(m => ({ role: m.role, content: m.content }));
       try {
         const res = await clientApiFetch('/api/interpret', {
@@ -552,6 +768,7 @@ export default function InsightPanel({
           body: JSON.stringify({
             chart,
             messages: apiMessages,
+            mode,
             view,
             liunianYear,
             liuyueMonth,
@@ -596,6 +813,7 @@ export default function InsightPanel({
         let buffer = '';
         let assistantText = '';
         let receivedSources: KnowledgeCitation[] | undefined;
+        let receivedAudit: RedTeamAuditResult | undefined;
         let streamDone = false;
 
         setMessages([...baseMessagesWithUser, { role: 'assistant', content: '', createdAt: Date.now() }]);
@@ -613,7 +831,10 @@ export default function InsightPanel({
             status?: string;
             error?: string;
             sources?: KnowledgeCitation[];
+            councilStage?: CouncilStageEvent;
             delta?: { text?: string };
+            replaceText?: string;
+            audit?: RedTeamAuditResult;
           } | null = null;
           try {
             parsed = JSON.parse(data);
@@ -624,6 +845,10 @@ export default function InsightPanel({
           if (parsed.error) {
             throw new Error(parsed.error);
           }
+          if (parsed.councilStage) {
+            setCouncilStage(parsed.councilStage);
+            return;
+          }
           if (Array.isArray(parsed.sources)) {
             receivedSources = parsed.sources;
             setMessages(prev => {
@@ -632,6 +857,7 @@ export default function InsightPanel({
                 role: 'assistant',
                 content: assistantText,
                 sources: receivedSources,
+                ...(receivedAudit ? { audit: receivedAudit } : {}),
                 createdAt: updated[updated.length - 1]?.createdAt ?? Date.now(),
               };
               return updated;
@@ -640,6 +866,37 @@ export default function InsightPanel({
           }
           if (parsed.status === 'thinking') {
             setThinking(true);
+            return;
+          }
+          if (typeof parsed.replaceText === 'string' && parsed.replaceText.length > 0) {
+            setThinking(false);
+            assistantText = parsed.replaceText;
+            setMessages(prev => {
+              const updated = [...prev];
+              updated[updated.length - 1] = {
+                role: 'assistant',
+                content: assistantText,
+                sources: receivedSources,
+                ...(receivedAudit ? { audit: receivedAudit } : {}),
+                createdAt: updated[updated.length - 1]?.createdAt ?? Date.now(),
+              };
+              return updated;
+            });
+            return;
+          }
+          if (parsed.audit && typeof parsed.audit === 'object') {
+            receivedAudit = parsed.audit;
+            setMessages(prev => {
+              const updated = [...prev];
+              updated[updated.length - 1] = {
+                role: 'assistant',
+                content: assistantText,
+                sources: receivedSources,
+                audit: receivedAudit,
+                createdAt: updated[updated.length - 1]?.createdAt ?? Date.now(),
+              };
+              return updated;
+            });
             return;
           }
           const delta = parsed.delta?.text ?? '';
@@ -652,6 +909,7 @@ export default function InsightPanel({
                 role: 'assistant',
                 content: assistantText,
                 sources: receivedSources,
+                ...(receivedAudit ? { audit: receivedAudit } : {}),
                 createdAt: updated[updated.length - 1]?.createdAt ?? Date.now(),
               };
               return updated;
@@ -694,6 +952,7 @@ export default function InsightPanel({
             role: 'assistant',
             content: assistantText,
             ...(receivedSources ? { sources: receivedSources } : {}),
+            ...(receivedAudit ? { audit: receivedAudit } : {}),
             createdAt: Date.now(),
           },
         ];
@@ -717,12 +976,13 @@ export default function InsightPanel({
       } finally {
         if (mountedRef.current) {
           setThinking(false);
+          setCouncilStage(null);
           setLoading(false);
         }
         loadingRef.current = false;
       }
     },
-    [chart, view, liunianYear, liuyueMonth, liuriDate, liushiHour, currentSancai, persistCompletedMessages],
+    [chart, mode, view, liunianYear, liuyueMonth, liuriDate, liushiHour, currentSancai, partnerChart, partnerRelation, partnerEntry, persistCompletedMessages],
   );
 
   const sendMessage = useCallback(
@@ -1006,6 +1266,66 @@ ${SECTION_FORMAT_RULE}
         )}
       </div>
 
+      {/* 解盘模式切换（极速直断 | 宗师会诊） */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          marginBottom: '10px',
+          flexShrink: 0,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div
+          role="group"
+          aria-label="解盘模式切换"
+          style={{
+            display: 'inline-flex',
+            padding: '2px',
+            borderRadius: 'var(--r-sm)',
+            background: 'var(--bg-0)',
+            border: '1px solid var(--bdr-med)',
+            gap: '2px',
+          }}
+        >
+          {([
+            { id: 'fast' as const, label: '极速直断' },
+            { id: 'council' as const, label: '宗师会诊' },
+          ]).map(item => {
+            const active = mode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleModeChange(item.id)}
+                disabled={loading}
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: '4px',
+                  border: active ? '1px solid var(--ac-bdr)' : '1px solid transparent',
+                  background: active ? 'var(--surface)' : 'transparent',
+                  color: active ? 'var(--ac-dim)' : 'var(--tx-2)',
+                  fontSize: '11.5px',
+                  fontWeight: active ? 600 : 400,
+                  cursor: loading ? 'not-allowed' : 'pointer',
+                  opacity: loading ? 0.6 : 1,
+                  transition: 'all 0.14s',
+                }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+        <span style={{ fontSize: '11px', color: 'var(--tx-3)' }}>
+          {mode === 'council'
+            ? '3专委深挖 + 宗师总断 + 红队自动修正'
+            : '单路流式直断 + 0-token红队审计'}
+        </span>
+      </div>
+
       {/* 三才「人 · 地」渐进式档案抽屉 */}
       <SancaiDrawer
         chart={chart}
@@ -1144,13 +1464,19 @@ ${SECTION_FORMAT_RULE}
                 <TaijiIcon size={11} style={{ color: 'var(--ac)', opacity: 0.7 }} />
                 <span>天机解盘</span>
               </div>
+              {loading && isLast && councilStage && <CouncilStageStrip stage={councilStage} />}
               {loading && isLast && msg.content === '' ? (
-                <LoadingSpinner label={thinking ? '太极推演中…' : '正在分析命盘…'} />
+                councilStage ? null : (
+                  <LoadingSpinner label={thinking ? '太极推演中…' : '正在分析命盘…'} />
+                )
               ) : (
                 <>
                   <AiContent text={msg.content} streaming={loading && isLast} />
-                  {msg.sources && msg.sources.length > 0 && msg.content !== '' && !(loading && isLast) && (
-                    <SourcesBar sources={msg.sources} />
+                  {msg.content !== '' && !(loading && isLast) && (
+                    <>
+                      {msg.audit && <AuditBadge audit={msg.audit} />}
+                      {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} />}
+                    </>
                   )}
                 </>
               )}
