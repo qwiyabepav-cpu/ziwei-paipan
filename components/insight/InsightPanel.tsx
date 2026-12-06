@@ -1,9 +1,13 @@
 'use client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { ZiweiChart, Palace, Star } from '@/lib/ziwei/types';
 import type { Pattern } from '@/lib/ziwei/patterns';
 import type { KnowledgeCitation, KnowledgeTier } from '@/lib/ziwei/knowledge';
 import type { SancaiInput } from '@/lib/ziwei/sancai';
+import { generateChart } from '@/lib/ziwei/algorithm';
+import { formToBirthInfo } from '@/lib/ziwei/share';
+import type { HistoryEntry } from '@/lib/ziwei/history';
+import type { SynastryRelation } from '@/lib/ziwei/synastry';
 import type { ChatMessageStored } from '@/lib/sync/types';
 import { buildProfileChartKey } from '@/lib/sync/types';
 import { BRANCHES } from '@/lib/ziwei/constants';
@@ -12,6 +16,7 @@ import { clientApiFetch } from '@/lib/client/api';
 import { useSyncEngineOptional } from '@/lib/client/sync';
 import TaijiIcon from '@/components/ui/TaijiIcon';
 import SancaiDrawer from '@/components/insight/SancaiDrawer';
+import SynastryDrawer from '@/components/insight/SynastryDrawer';
 
 // ─── 类型 ────────────────────────────────────────────────
 type Message = ChatMessageStored;
@@ -117,6 +122,14 @@ ${SECTION_FORMAT_RULE}
 2. 人事应象与校核：对照命主的职业、婚恋、居住状态、过往大事与发旋/气色自检，拆解「命格之象」如何在现实生活里落地应验；
 3. 地脉阳宅与方位调理：严格依后端算出的《地脉道》阳宅卦、厨厕告警、城市迁徙方位与命盘科/禄/延年/避忌方位，说清现住格局在放大什么问题、卧室/书桌/床头/城市方向该怎么调；
 4. 人地双轨破局：给出具体能直接执行的「人事行动（人间道）」与「居住/方位调整（地脉道）」。
+
+${SECTION_FORMAT_RULE}
+其中【核心判断】每条以"◎"开头，【避坑雷区】以"⚠"开头，【破局行动】以"→"开头。`,
+
+  synastry: `请严格采信后端已算出的【双盘合参确定性诊断底稿】，做宗师级双盘合参铁口直断（严禁模棱两可、严禁无视另一方大限压力）：
+1. 先用一句话拍板两人属于哪种宿缘关系，以及这段关系最核心的吸引力与互相折磨死结在哪里；
+2. 逐条拆解命身轴线互扣（如命迁互换、双身入夫妻对冲）、双煞/情绪机制碰撞（谁在讲理控制、谁在内耗憋怨）、双方大限节奏同步与近四年共同高危爆破年份；
+3. 给出双方各自必须收掉的性格棱角、是否适合进一步捆绑（领证/合居/合伙）的时间红线与具体破局规矩。
 
 ${SECTION_FORMAT_RULE}
 其中【核心判断】每条以"◎"开头，【避坑雷区】以"⚠"开头，【破局行动】以"→"开头。`,
@@ -392,6 +405,7 @@ function SourcesBar({ sources }: { sources: KnowledgeCitation[] }) {
 // ─── 主组件 ──────────────────────────────────────────────
 interface InsightPanelProps {
   chart: ZiweiChart;
+  history?: HistoryEntry[];
   view: TimeView;
   liunianYear: number;
   liuyueMonth: number;
@@ -406,6 +420,7 @@ interface InsightPanelProps {
 
 export default function InsightPanel({
   chart,
+  history = [],
   view,
   liunianYear,
   liuyueMonth,
@@ -429,8 +444,23 @@ export default function InsightPanel({
   const [error, setError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [localSancai, setLocalSancai] = useState<SancaiInput>({});
+  const [partnerEntryId, setPartnerEntryId] = useState('');
+  const [partnerRelation, setPartnerRelation] = useState<SynastryRelation>('love');
   const currentSancai = sancai ?? localSancai;
   const handleSancaiChange = onSancaiChange ?? setLocalSancai;
+
+  const partnerEntry = useMemo(
+    () => history.find(e => e.id === partnerEntryId) ?? null,
+    [history, partnerEntryId]
+  );
+  const partnerChart = useMemo(() => {
+    if (!partnerEntry) return null;
+    try {
+      return generateChart(formToBirthInfo(partnerEntry.form));
+    } catch {
+      return null;
+    }
+  }, [partnerEntry]);
 
   const messagesRef = useRef<Message[]>([]);
   const loadingRef = useRef(false);
@@ -529,6 +559,13 @@ export default function InsightPanel({
             liushiHour,
             ...(currentSancai.human ? { human: currentSancai.human } : {}),
             ...(currentSancai.geo ? { geo: currentSancai.geo } : {}),
+            ...(partnerChart
+              ? {
+                  partnerChart,
+                  partnerRelation,
+                  partnerLabel: partnerEntry?.label || partnerChart.birthInfo.name,
+                }
+              : {}),
           }),
         });
         if (!res.ok) {
@@ -977,6 +1014,23 @@ ${SECTION_FORMAT_RULE}
         onRunSancai={() => {
           onClearFocus?.();
           handleTopicClick('sancai');
+        }}
+        disabled={loading}
+      />
+
+      {/* 双盘合参抽屉 */}
+      <SynastryDrawer
+        chart={chart}
+        partnerChart={partnerChart}
+        targetYear={liunianYear}
+        history={history}
+        partnerEntryId={partnerEntryId}
+        relation={partnerRelation}
+        onPartnerChange={setPartnerEntryId}
+        onRelationChange={setPartnerRelation}
+        onRunSynastry={() => {
+          onClearFocus?.();
+          handleTopicClick('synastry');
         }}
         disabled={loading}
       />

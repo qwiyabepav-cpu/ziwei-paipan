@@ -9,6 +9,12 @@ import {
 } from '@/lib/server/library';
 import type { ZiweiChart } from '@/lib/ziwei/types';
 import { buildChartContext, type ChartContextOptions } from '@/lib/ziwei/context';
+import { buildMultiYearTransitTimeline } from '@/lib/ziwei/inference-engine';
+import {
+  analyzeSynastry,
+  formatSynastryDiagnosis,
+  type SynastryRelation,
+} from '@/lib/ziwei/synastry';
 import {
   formatKnowledgeForPrompt,
   retrieveKnowledge,
@@ -43,8 +49,9 @@ const SYSTEM_PROMPT = `你是精通倪海夏《天纪·天机道》正宗紫微�
   4. **破法（止损改命）**：所有建议必须落到真刀真枪的人间实事（亲友担保借贷、合伙账权分配、冲动顶撞上司、情绪冷战/控制欲、具体脏腑与作息诱因等）与可执行的止损红线，明确「绝对别碰什么」。
 
 ## 二、严守事实与原典引用规范
-- **命盘事实唯一来源**：严格采信后端提供的命盘与【宗师确定性推理底稿】，绝不自行重算或臆测未出现的星曜、夹宫、庙陷与四化；若当前处于大限、流年、流月、流日或流时视图，必须重点结合对应三层叠化展开。
-- **知识库优先与原典出处**：核心断语必须优先立足下方检索注入的《天纪》康奈尔笔记、三家合并精读终版、《天机道》逐讲原话与教材、统一转译典籍、公版古籍（《骨髓赋》《全书》《全集》）及三才确定性诊断。请在关键判断、格局与建议处充分化用并自然标注真实出处（如 \`[P11]\`、\`[三家终版]\`、\`[天机道终稿]\`、\`[转译典籍]\`、\`[骨髓赋]\`），严禁捏造未出现的原话或出处。
+- **命盘事实唯一来源**：严格采信后端提供的命盘、【宗师确定性推理底稿】与【多流年时间轴与历史事件确定性回溯】，绝不自行重算或臆测未出现的星曜、夹宫、庙陷、流年/流月落宫与四化；若当前处于大限、流年、流月、流日或流时视图，必须重点结合对应三层叠化展开。
+- **大限接力铁律（严禁跳过高危过渡限）**：总结未来翻盘或置产时间节点时，必须核对【宗师确定性推理底稿】中「当前正在行运」与「紧接下一大限」的评分与限干化忌。若紧接下一大限仍为 \`高危严防\` / \`守成避险\` 或限干化忌直入财/官/夫，**严禁**笼统承诺“当前大限过后就能一帆风顺发财置业”，必须把下一限的过渡风险与破局条件讲死。
+- **知识库优先与严格真源引用**：核心断语必须优先立足下方检索注入的《天纪》康奈尔笔记、三家合并精读终版、《天机道》逐讲原话与教材、统一转译典籍、公版古籍（《骨髓赋》《全书》《全集》）及三才确定性诊断。**凡标注 \`[P11]\`、\`[三家终版]\`、\`[天机道终稿]\`、\`[转译典籍]\`、\`[教材]\`、\`[骨髓赋]\` 等出处标签或带引号的原话，必须忠实出自下方本次实际注入的原文段落，严禁把大模型记忆中的俗语口诀冠以原典标签。**
 - **严禁外派混杂**：严禁混用倪师三合《天机道》体系以外的北派飞星自化、钦天四化等流派口诀或网络通用套话；亮度严格只用六档（\`庙/旺/平/闲/陷/地\`）。
 - **原典与推演分界**：若提问触及本次检索资料未直接明文覆盖的细节，须严格沿三合派星情与四化逻辑推演，并显式标明「属盘面逻辑推演，资料库未见直接明文」，不可冒充倪师原话。
 - **区分通则与个案**：标记为 \`[参考命例]\` 或「只针对某个命例」的条目仅针对特定案例，只作类比启发与风险提示，不可当作普遍铁律硬套；遇到 \`[处世心法]\` 时，用于帮命主在关键大限安顿自身角色、顺势避坑。
@@ -63,7 +70,12 @@ const SYSTEM_PROMPT = `你是精通倪海夏《天纪·天机道》正宗紫微�
 - **三才协同与事实边界**：命盘（天 · 1/3）为本，人事与人相档案（人 · 1/3）用于现实应象对齐与量级校准（严禁无视用户已填写的职业、婚恋、居住状态与过往大事）；阳宅九宫卦象、厨厕压宫、城市迁徙方位与命盘科/禄/延年/避忌方位（地 · 1/3）必须**严格采信后端确定性规则引擎结果**，严禁模型自行推算上下卦或重算方位。
 - **生时发旋校核**：若档案中「头顶发旋定生时核验」提示与当前出生时辰组别不符，须在解盘开头先明确提醒命主复核出生时辰，再基于当前盘面给出分析。
 - **破局双轨落地**：同时给出「人事与心性行动（人间道）」与「居住/方位调整（地脉道）」，明确指出哪些可动、哪些别碰，不讲玄虚摆件。
-- **医疗安全红线**：涉及健康疾厄与脏腑常识时，仅限结合命盘与作息情志诱因提醒具体医学体检排查方向与作息习惯改进，**严禁开具任何中药处方、药材剂量或针灸穴位治疗方案**。`;
+- **医疗安全红线**：涉及健康疾厄与脏腑常识时，仅限结合命盘与作息情志诱因提醒具体医学体检排查方向与作息习惯改进，**严禁开具任何中药处方、药材剂量或针灸穴位治疗方案**。
+
+## 六、双盘合参规范（仅当后端提供【双盘合参确定性诊断底稿】时执行）
+- **定性拍板在先**：直接回答双盘是「宿缘同频型」「互补磨合型」还是「双刚硬碰高难度局」，明言谁在情绪或财务上消耗谁、为何割舍不下、以及最容易在哪一步/哪一年真正撕裂。
+- **严依确定性合参结论**：优先采信【双盘合参确定性诊断底稿】中的命身轴线互扣、双煞碰撞（如双天刑、双空劫夹夫妻）、大限同步高压与四年流年共振点，禁止忽略另一方大限压力而片面劝合或劝分。
+- **落地双方相处规则**：给出双方各自需要收掉的具体性格棱角（如停止讲对错审讯、设立吵架熔断时间、主动保留物理留白、重大财务与婚姻决定的避坑年份）。`;
 
 interface RequestBody {
   chart: ZiweiChart;
@@ -75,6 +87,9 @@ interface RequestBody {
   liushiHour?: number;
   human?: HumanProfile;
   geo?: GeoProfile;
+  partnerChart?: ZiweiChart;
+  partnerRelation?: SynastryRelation;
+  partnerLabel?: string;
 }
 
 export async function POST(req: NextRequest) {
@@ -97,14 +112,32 @@ export async function POST(req: NextRequest) {
       liushiHour,
       human,
       geo,
+      partnerChart,
+      partnerRelation,
+      partnerLabel,
     }: RequestBody = await req.json();
 
     if (!chart || !messages?.length) {
       return new Response('缺少命盘数据', { status: 400 });
     }
 
-    const latestUserQuery = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
+    const userQueries = messages.filter(m => m.role === 'user').slice(-3).map(m => m.content);
+    const latestUserQuery = userQueries[userQueries.length - 1] ?? '';
     const chartContext = buildChartContext(chart, { view, liunianYear, liuyueMonth, liuriDate, liushiHour });
+    const multiYearTimeline = buildMultiYearTransitTimeline(chart, {
+      anchorYear: liunianYear || new Date().getFullYear(),
+      queryTexts: userQueries,
+    });
+    const synastryBlock = partnerChart
+      ? formatSynastryDiagnosis(
+          analyzeSynastry(chart, partnerChart, {
+            targetYear: liunianYear || new Date().getFullYear(),
+            relation: partnerRelation,
+            labelA: chart.birthInfo.name || '命主',
+            labelB: partnerLabel || partnerChart.birthInfo.name || '合盘对象',
+          })
+        )
+      : '';
     const retrieved = retrieveKnowledge(chart, {
       query: latestUserQuery,
       view,
@@ -181,6 +214,8 @@ export async function POST(req: NextRequest) {
       '---',
       '以下是命主的完整确定性命盘档案：',
       chartContext,
+      ...(multiYearTimeline ? ['---', multiYearTimeline] : []),
+      ...(synastryBlock ? ['---', synastryBlock] : []),
       ...(sancaiContext ? ['---', '以下是命主的三才「人 · 地」确定性档案与规则引擎诊断：', sancaiContext] : []),
       '---',
       `以下是从倪海夏《天纪》视频精读笔记中为本盘与本次提问检索出的原话参考（共 ${retrieved.length} 条）：`,

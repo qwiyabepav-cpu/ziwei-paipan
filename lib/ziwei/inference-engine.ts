@@ -1,6 +1,6 @@
 import { BRANCHES, SI_HUA_TABLE, STEMS } from './constants';
 import { detectPatterns } from './patterns';
-import { computeTransitInfo, type TimeView } from './transit';
+import { computeTransitInfo, formatLunarMonth, type TimeView } from './transit';
 import type { DaXian, Palace, SiHua, Star, ZiweiChart } from './types';
 
 export interface InferenceOptions {
@@ -621,8 +621,15 @@ function rateAllDaXians(
     };
   });
 
-  const adultPool = timeline.filter(d => d.endAge >= 18);
-  const pool = adultPool.length >= 2 ? adultPool : timeline;
+  // 过滤掉 18 岁前未成运及 79 岁起才步入的超高龄大限（避免 100~121 岁占掉黄金/高危推荐名额）
+  const realisticAdultPool = timeline.filter(d => d.endAge >= 18 && d.startAge <= 78);
+  const fallbackAdultPool = timeline.filter(d => d.endAge >= 18);
+  const pool =
+    realisticAdultPool.length >= 2
+      ? realisticAdultPool
+      : fallbackAdultPool.length >= 2
+        ? fallbackAdultPool
+        : timeline;
   const best = [...pool].sort((a, b) => b.score - a.score).slice(0, 2);
   const riskiest = [...pool].sort((a, b) => a.score - b.score).slice(0, 2);
 
@@ -1132,8 +1139,25 @@ export function formatMasterDiagnosis(diag: MasterDiagnosis): string {
   }
   const cur = diag.daXianTimeline.find(d => d.isCurrent);
   if (cur) {
+    if (cur.index > 0) {
+      const prev = diag.daXianTimeline[cur.index - 1];
+      lines.push(
+        `   - 上一步大限（前事验盘）：${prev.startAge}~${prev.endAge}岁 ${prev.ganzhi}${prev.palaceName} → 【${prev.verdict}】(${prev.score}分｜${prev.reasons.join('、') || '平稳'})`
+      );
+    }
     lines.push(
       `   - 当前正在行运：${cur.startAge}~${cur.endAge}岁 ${cur.ganzhi}${cur.palaceName} → 【${cur.verdict}】(${cur.score}分｜${cur.reasons.join('、') || '平稳'})`
+    );
+    if (cur.index + 1 < diag.daXianTimeline.length) {
+      const next = diag.daXianTimeline[cur.index + 1];
+      lines.push(
+        `   - 紧接下一大限（严禁跳过）：${next.startAge}~${next.endAge}岁 ${next.ganzhi}${next.palaceName} → 【${next.verdict}】(${next.score}分｜${next.reasons.join('、') || '平稳'})`
+      );
+    }
+  } else if (diag.daXianTimeline.length > 0) {
+    const first = diag.daXianTimeline[0];
+    lines.push(
+      `   - 将入首步大限：${first.startAge}~${first.endAge}岁 ${first.ganzhi}${first.palaceName} → 【${first.verdict}】(${first.score}分｜${first.reasons.join('、') || '平稳'})`
     );
   }
 
@@ -1157,4 +1181,278 @@ export function formatMasterDiagnosis(diag: MasterDiagnosis): string {
   }
 
   return lines.join('\n');
+}
+
+interface ParsedMonthCue {
+  solarDate: string;
+  label: string;
+}
+
+function parseCnDayOffset(text: string): number {
+  const m = text.match(/(前|后)\s*(\d+|十|五|七|八|九|三|二|两|一)\s*天/);
+  if (!m) return 0;
+  const cnMap: Record<string, number> = {
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    五: 5,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+  };
+  const num = /^\d+$/.test(m[2]) ? Number(m[2]) : cnMap[m[2]] ?? 0;
+  return m[1] === '前' ? -num : num;
+}
+
+function normalizeCnMonth(raw: string): number | null {
+  const num = Number(raw);
+  if (Number.isInteger(num) && num >= 1 && num <= 12) return num;
+  const map: Record<string, number> = {
+    正: 1,
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+    十一: 11,
+    冬: 11,
+    十二: 12,
+    腊: 12,
+  };
+  return map[raw] ?? null;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function addUtcDays(
+  year: number,
+  month: number,
+  day: number,
+  offsetDays: number
+): { year: number; month: number; day: number } {
+  const dt = new Date(Date.UTC(year, month - 1, day + offsetDays));
+  return {
+    year: dt.getUTCFullYear(),
+    month: dt.getUTCMonth() + 1,
+    day: dt.getUTCDate(),
+  };
+}
+
+/**
+ * 解析用户提问中出现的多流年/具体月份事件节点，并叠加前后四年滚动窗口，
+ * 确定性回溯每年大限、流年命/夫/官/财/田、四化飞星及关键月份流月宫位。
+ */
+export function buildMultiYearTransitTimeline(
+  chart: ZiweiChart,
+  options?: { anchorYear?: number; queryTexts?: string[] }
+): string {
+  const anchorYear = options?.anchorYear || new Date().getFullYear();
+  const minYear = Math.max(chart.birthInfo.year, 1940);
+  const maxYear = anchorYear + 12;
+  const joined = (options?.queryTexts ?? []).join('\n');
+
+  const yearSet = new Set<number>([
+    anchorYear - 1,
+    anchorYear,
+    anchorYear + 1,
+    anchorYear + 2,
+  ]);
+  const monthCues = new Map<number, ParsedMonthCue[]>();
+
+  const addCue = (yr: number, cue: ParsedMonthCue) => {
+    const list = monthCues.get(yr) ?? [];
+    if (!list.some(item => item.solarDate === cue.solarDate && item.label === cue.label)) {
+      list.push(cue);
+      monthCues.set(yr, list);
+    }
+  };
+
+  if (joined) {
+    // 相对年份词
+    if (/前年/.test(joined)) yearSet.add(anchorYear - 2);
+    if (/去年/.test(joined)) yearSet.add(anchorYear - 1);
+    if (/今年/.test(joined)) yearSet.add(anchorYear);
+    if (/明年/.test(joined)) yearSet.add(anchorYear + 1);
+    if (/后年/.test(joined)) yearSet.add(anchorYear + 2);
+
+    // 显式年份 + 紧随的月/节日线索
+    const yearRegex = /(?:^|[^\d])((?:19[4-9]\d|20[0-4]\d|2050)|(\d{2}))(?:\s*年)/g;
+    let match: RegExpExecArray | null;
+    while ((match = yearRegex.exec(joined)) !== null) {
+      let yr = Number(match[1]);
+      if (match[2]) {
+        yr = yr <= 49 ? 2000 + yr : 1900 + yr;
+      }
+      if (yr < minYear || yr > maxYear) continue;
+      yearSet.add(yr);
+
+      const tail = joined.slice(match.index, Math.min(joined.length, match.index + 32));
+      const offsetDays = parseCnDayOffset(tail);
+
+      let anchorSolar: { year: number; month: number; day: number } | null = null;
+      let cueLabel = '';
+      if (/劳动节|五一/.test(tail)) {
+        anchorSolar = addUtcDays(yr, 5, 1, offsetDays);
+        cueLabel = offsetDays === 0 ? '劳动节' : `劳动节${offsetDays > 0 ? `+${offsetDays}` : offsetDays}天`;
+      } else if (/国庆|十一/.test(tail)) {
+        anchorSolar = addUtcDays(yr, 10, 1, offsetDays);
+        cueLabel = offsetDays === 0 ? '国庆' : `国庆${offsetDays > 0 ? `+${offsetDays}` : offsetDays}天`;
+      } else if (/元旦/.test(tail)) {
+        anchorSolar = addUtcDays(yr, 1, 1, offsetDays);
+        cueLabel = '元旦';
+      } else if (/春节|过年/.test(tail)) {
+        anchorSolar = { year: yr, month: 2, day: 10 };
+        cueLabel = '春节前后';
+      } else {
+        const mMatch = tail.match(/(?:年\s*)(\d{1,2}|[正一二三四五六七八九十冬腊]{1,2})\s*月/);
+        if (mMatch) {
+          const mm = normalizeCnMonth(mMatch[1]);
+          if (mm) {
+            anchorSolar = addUtcDays(yr, mm, 15, offsetDays);
+            cueLabel = `${mm}月`;
+          }
+        }
+      }
+
+      if (anchorSolar) {
+        addCue(anchorSolar.year, {
+          solarDate: `${anchorSolar.year}-${pad2(anchorSolar.month)}-${pad2(anchorSolar.day)}`,
+          label: cueLabel,
+        });
+        // 若同句或紧后提及「半年」，同步补 +183 天节点（例如恋爱半年同居）
+        const wideTail = joined.slice(match.index, Math.min(joined.length, match.index + 64));
+        if (/半年|六个月|6个月/.test(wideTail)) {
+          const halfLater = addUtcDays(anchorSolar.year, anchorSolar.month, anchorSolar.day, 183);
+          addCue(halfLater.year, {
+            solarDate: `${halfLater.year}-${pad2(halfLater.month)}-${pad2(halfLater.day)}`,
+            label: `${cueLabel}约半年后`,
+          });
+        }
+      }
+    }
+  }
+
+  const years = Array.from(yearSet)
+    .filter(y => y >= minYear && y <= maxYear)
+    .sort((a, b) => a - b)
+    .slice(0, 8);
+
+  const palaceByBranch = new Map<number, Palace>(chart.palaces.map(p => [p.branch, p]));
+  const starToPalace = new Map<string, Palace>();
+  for (const p of chart.palaces) {
+    for (const s of p.stars) {
+      if (!starToPalace.has(s.name)) starToPalace.set(s.name, p);
+    }
+  }
+  const natalJiBranchSet = new Set<number>(
+    chart.palaces.filter(p => p.stars.some(s => s.siHua === '忌')).map(p => p.branch)
+  );
+
+  const formatFourHuaTargets = (stem: number, focusSet: Set<string>): string => {
+    const table = SI_HUA_TABLE[stem];
+    if (!table) return '';
+    const labels = ['禄', '权', '科', '忌'];
+    return table
+      .map((star, idx) => {
+        const target = starToPalace.get(star);
+        return target && (focusSet.has(target.name) || idx === 3 || idx === 0)
+          ? `${labels[idx]}:${star}→${target.name}`
+          : null;
+      })
+      .filter(Boolean)
+      .join(' / ');
+  };
+
+  const focusPalaceNames = new Set(['命宫', '夫妻宫', '官禄宫', '财帛宫', '田宅宫', '福德宫']);
+  const out: string[] = [
+    '【多流年时间轴与历史事件确定性回溯】',
+    '说明：以下为程序按公历年份与安斗君诀精确推算的多流年/流月骨架，谈及过往经历与未来年份必须严格据此对齐：',
+  ];
+
+  for (const yr of years) {
+    const nominalAge = yr - chart.birthInfo.year + 1;
+    const dx = chart.daXians.find(d => nominalAge >= d.startAge && nominalAge <= d.endAge);
+    const dxPalace = dx ? palaceByBranch.get(dx.palaceBranch) : undefined;
+    const yStem = ((yr - 4) % 10 + 10) % 10;
+    const yBranch = ((yr - 4) % 12 + 12) % 12;
+
+    const lnMing = palaceByBranch.get(yBranch);
+    const lnFuQi = palaceByBranch.get((yBranch + 10) % 12);
+    const lnGuan = palaceByBranch.get((yBranch + 4) % 12);
+    const lnTian = palaceByBranch.get((yBranch + 3) % 12);
+    if (!lnMing || !lnFuQi || !lnGuan || !lnTian) continue;
+
+    const alerts: string[] = [];
+    // 红鸾/天喜会照流年夫妻
+    const fqSanFang = [
+      lnFuQi.branch,
+      (lnFuQi.branch + 6) % 12,
+      (lnFuQi.branch + 4) % 12,
+      (lnFuQi.branch + 8) % 12,
+    ];
+    const hasLuanXi = fqSanFang.some(b =>
+      palaceByBranch.get(b)?.stars.some(s => s.name === '红鸾' || s.name === '天喜')
+    );
+    if (hasLuanXi) alerts.push('鸾喜会流年夫妻(动情/婚居象)');
+
+    // 统计当年叠忌
+    const jiByBranch = new Map<number, string[]>();
+    const pushJi = (b: number, tag: string) => {
+      const list = jiByBranch.get(b) ?? [];
+      list.push(tag);
+      jiByBranch.set(b, list);
+    };
+    for (const b of natalJiBranchSet) pushJi(b, '本忌');
+    const dxJiStar = dxPalace ? SI_HUA_TABLE[dxPalace.stem]?.[3] : undefined;
+    if (dxJiStar && starToPalace.has(dxJiStar)) pushJi(starToPalace.get(dxJiStar)!.branch, `限忌(${dxJiStar})`);
+    const yrJiStar = SI_HUA_TABLE[yStem]?.[3];
+    if (yrJiStar && starToPalace.has(yrJiStar)) pushJi(starToPalace.get(yrJiStar)!.branch, `年忌(${yrJiStar})`);
+
+    for (const [b, tags] of jiByBranch.entries()) {
+      const p = palaceByBranch.get(b);
+      if (!p) continue;
+      if (tags.length >= 2) {
+        alerts.push(`叠忌(${tags.join('+')})→${p.name}(冲${palaceByBranch.get((b + 6) % 12)?.name})`);
+      } else if (tags.length === 1 && !tags[0].startsWith('本忌')) {
+        if (b === lnFuQi.branch || b === (lnFuQi.branch + 6) % 12 || p.name === '夫妻宫' || p.isShenGong) {
+          alerts.push(`${tags[0]}触及夫妻/身宫线(${p.name})`);
+        }
+      }
+    }
+
+    const dxText = dx && dxPalace ? `${dx.startAge}~${dx.endAge} ${ganzhi(dxPalace)}${dxPalace.name}` : '未入限';
+    const yrTag = yr === anchorYear ? ' · 当前主审年' : '';
+    out.push(
+      `- **${yr} ${STEMS[yStem]}${BRANCHES[yBranch]}（虚岁${nominalAge}${yrTag}｜大限:${dxText}）**：` +
+        `流年命→${lnMing.name}、流年夫→${lnFuQi.name}、流年官→${lnGuan.name}、流年田→${lnTian.name}`
+    );
+    out.push(
+      `  四化：流年(${STEMS[yStem]}干) ${formatFourHuaTargets(yStem, focusPalaceNames)}` +
+        (dxPalace ? ` ｜ 大限(${STEMS[dxPalace.stem]}干) ${formatFourHuaTargets(dxPalace.stem, focusPalaceNames)}` : '') +
+        (alerts.length > 0 ? ` ｜ **关键信号：${alerts.join('；')}**` : '')
+    );
+
+    const cues = monthCues.get(yr) ?? [];
+    for (const cue of cues.slice(0, 2)) {
+      const tr = computeTransitInfo(chart, { view: 'liuri', solarDate: cue.solarDate });
+      const lmMing = palaceByBranch.get(tr.liuYueBranch);
+      const lmFuQi = palaceByBranch.get((tr.liuYueBranch + 10) % 12);
+      if (lmMing && lmFuQi) {
+        out.push(
+          `  ↳ 锚点「${cue.label}」(${cue.solarDate} / ${tr.lunarDateLabel})：${formatLunarMonth(tr.lunarMonth, tr.isLeapMonth)}流月命→${lmMing.name}[${ganzhi(lmMing)}]、流月夫→${lmFuQi.name}[${ganzhi(lmFuQi)}]`
+        );
+      }
+    }
+  }
+
+  return out.join('\n');
 }

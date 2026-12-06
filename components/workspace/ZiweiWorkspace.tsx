@@ -704,6 +704,7 @@ function ZiweiWorkspaceInner() {
                 <InsightPanel
                   key={chartKey}
                   chart={chart}
+                  history={history}
                   view={view}
                   liunianYear={liunianYear}
                   liuyueMonth={liuyueMonth}

@@ -1021,16 +1021,29 @@ function shouldIncludeDocInDynamicRetrieval(
   return true;
 }
 
-function getBaseWeightForDoc(relPath: string, category: string): number {
-  const normDocPath = relPath.split(path.sep).join('/');
+const FENGSHUI_DOC_FILENAME_RE = /罗盘|罗经|地脉|风水|二十四山|阳宅|地纪/;
+
+export function isGeoOrFengshuiDoc(relPath: string): boolean {
+  const normDocPath = relPath.split(path.sep).join('/').replace(/\\/g, '/');
+  if (normDocPath.includes('09_统一转译资料库/地脉风水/')) return true;
+  if (normDocPath.includes('09_统一转译资料库/')) {
+    const baseName = normDocPath.split('/').pop() ?? normDocPath;
+    return FENGSHUI_DOC_FILENAME_RE.test(baseName);
+  }
+  return false;
+}
+
+export function getBaseWeightForDoc(relPath: string, category: string): number {
+  const normDocPath = relPath.split(path.sep).join('/').replace(/\\/g, '/');
   if (category === '新增资料') return 1.45;
   if (normDocPath.includes('07_三家合并精读终版/')) return 1.32;
+  // 须优先识别地理/罗盘/阳宅类典籍，避免混入「天纪笔记/」后在非风水问询中挤占紫微原典权重
+  if (isGeoOrFengshuiDoc(normDocPath)) return 0.72;
   if (normDocPath.includes('09_统一转译资料库/天纪笔记/')) return 1.15;
   if (category === '教材与笔记') return 1.35;
   if (category === '校勘与规范') return 1.25;
   if (normDocPath.includes('06_天纪逐讲原话/')) return 1.22;
   if (category === '视频精读') return 1.2;
-  if (normDocPath.includes('09_统一转译资料库/地脉风水/')) return 0.72;
   return 0.5;
 }
 
@@ -1153,8 +1166,7 @@ function getCachedPreChunks(db: LibraryDbAdapter): CachedPreChunk[] | null {
       isCornellNote: /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(
         normDocPath
       ),
-      isClassicOrGeo:
-        chunk.category === '旧资料库' || normDocPath.includes('09_统一转译资料库/地脉风水/'),
+      isClassicOrGeo: chunk.category === '旧资料库' || isGeoOrFengshuiDoc(normDocPath),
       stars: new Set(chunk.starsCsv ? chunk.starsCsv.split(',') : []),
       headingStars: new Set(SEARCH_STAR_NAMES.filter(s => normHeading.includes(s))),
       palaces: new Set(chunk.palacesCsv ? chunk.palacesCsv.split(',') : []),
@@ -1227,7 +1239,7 @@ function scorePreIndexedChunks(
     }
   }
 
-  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪|地脉/.test(normQuery);
+  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪|地脉|买房|搬家|户型|朝向/.test(normQuery);
   const wantsTables = /安星表|规则表|口径|庙旺|长生表|闰月/.test(normQuery);
   const chartFeatures = extractChartFeatures(chart);
 
@@ -1503,7 +1515,7 @@ export function scoreChunksForQuery(
     }
   }
 
-  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪/.test(normQuery);
+  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪|地脉|买房|搬家|户型|朝向/.test(normQuery);
   const wantsTables = /安星表|规则表|口径|庙旺|长生表|闰月/.test(normQuery);
   const chartFeatures = extractChartFeatures(chart);
 
@@ -1526,8 +1538,7 @@ export function scoreChunksForQuery(
 
     const normDocPath = doc.relPath.replace(/\\/g, '/');
     const categoryMultiplier =
-      wantsClassics &&
-      (doc.category === '旧资料库' || normDocPath.includes('09_统一转译资料库/地脉风水/'))
+      wantsClassics && (doc.category === '旧资料库' || isGeoOrFengshuiDoc(normDocPath))
         ? 1.1
         : getBaseWeightForDoc(doc.relPath, doc.category);
 

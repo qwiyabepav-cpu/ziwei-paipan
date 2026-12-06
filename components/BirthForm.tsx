@@ -4,6 +4,7 @@ import type { BirthInfo } from '@/lib/ziwei/types';
 import { SHICHEN } from '@/lib/ziwei/constants';
 import { PROVINCES } from '@/lib/ziwei/cities';
 import { formToBirthInfo } from '@/lib/ziwei/share';
+import BirthHourFinderModal from '@/components/BirthHourFinderModal';
 import TaijiIcon from '@/components/ui/TaijiIcon';
 
 export interface BirthFormState {
@@ -55,6 +56,7 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave }
 
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
 
   const cityList = useMemo(() => {
     const prov = PROVINCES.find(p => p.name === form.province);
@@ -380,15 +382,33 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave }
             </p>
           )}
         </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: '7px', marginTop: '7px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={form.unknownTime}
-            onChange={e => setForm({ ...form, unknownTime: e.target.checked })}
-            style={{ width: '13px', height: '13px', cursor: 'pointer', accentColor: 'var(--ac)' }}
-          />
-          <span style={{ fontSize: '11px', color: 'var(--tx-3)' }}>不知道出生时间，以子时（23:00–01:00）起盘</span>
-        </label>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '7px', flexWrap: 'wrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={form.unknownTime}
+              onChange={e => setForm({ ...form, unknownTime: e.target.checked })}
+              style={{ width: '13px', height: '13px', cursor: 'pointer', accentColor: 'var(--ac)' }}
+            />
+            <span style={{ fontSize: '11px', color: 'var(--tx-3)' }}>不知道出生时间，以子时（23:00–01:00）起盘</span>
+          </label>
+          <button
+            type="button"
+            onClick={() => setFinderOpen(true)}
+            style={{
+              fontSize: '11px',
+              color: 'var(--ac-dim)',
+              background: 'var(--ac-bg)',
+              border: '1px solid var(--ac-bdr)',
+              borderRadius: 'var(--r-xs)',
+              padding: '2px 8px',
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            12盘反推定盘
+          </button>
+        </div>
       </div>
 
       {/* 出生地点 */}
@@ -490,6 +510,24 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave }
           <span>排盘</span>
         )}
       </button>
+
+      <BirthHourFinderModal
+        open={finderOpen}
+        year={y}
+        month={m}
+        day={d}
+        gender={form.gender}
+        onSelectHour={(_hour, clockHour) => {
+          setForm(prev => ({
+            ...prev,
+            unknownTime: false,
+            trueSolar: false,
+            clockHour: String(clockHour),
+            clockMinute: '0',
+          }));
+        }}
+        onClose={() => setFinderOpen(false)}
+      />
     </form>
   );
 }

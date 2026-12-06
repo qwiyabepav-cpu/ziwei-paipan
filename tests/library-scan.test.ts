@@ -11,8 +11,10 @@ import {
   buildLibraryDocId,
   categorizeLibraryPath,
   ensureLibraryScanned,
+  getBaseWeightForDoc,
   getLibraryBundle,
   getLibraryManifest,
+  isGeoOrFengshuiDoc,
   isPathWithinRoots,
   resolveLibraryFilePath,
   retrieveDynamicLibrarySnippets,
@@ -691,6 +693,20 @@ test('SQLite 集成验证（若 backend-sync 的 lib/server/db.ts 已合并则�
     assert.equal(
       categorizeLibraryPath('docs/命理资料/09_统一转译资料库/地脉风水/阳宅_123456.md'),
       '旧资料库'
+    );
+
+    // 验证「天纪笔记/」内的罗盘/地脉风水书在非风水问询中被降权至 0.72，不挤占紫微原典
+    assert.equal(
+      isGeoOrFengshuiDoc('docs/命理资料/09_统一转译资料库/天纪笔记/罗经易解_a6b9b7.md'),
+      true
+    );
+    assert.equal(
+      getBaseWeightForDoc('docs/命理资料/09_统一转译资料库/天纪笔记/罗经易解_a6b9b7.md', '教材与笔记'),
+      0.72
+    );
+    assert.equal(
+      getBaseWeightForDoc('docs/命理资料/09_统一转译资料库/天纪笔记/天纪笔记jeff个人整理_6f355f.md', '教材与笔记'),
+      1.15
     );
   } finally {
     dbMod.closeDbForTesting?.();

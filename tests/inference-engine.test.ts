@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateChart } from '../lib/ziwei/algorithm';
 import { buildChartContext } from '../lib/ziwei/context';
-import { analyzeChartDeep, formatMasterDiagnosis } from '../lib/ziwei/inference-engine';
+import {
+  analyzeChartDeep,
+  buildMultiYearTransitTimeline,
+  formatMasterDiagnosis,
+} from '../lib/ziwei/inference-engine';
 
 test('analyzeChartDeep：邻宫夹拱（辅弼夹 / 羊陀夹忌 / 空劫夹）准确检出', () => {
   // 遍历常见真实日期，寻找含 辅弼夹 / 羊陀夹忌 / 空劫夹 的盘面并验证逻辑闭环
@@ -108,4 +112,45 @@ test('analyzeChartDeep：三层四化双忌交冲与禄逢冲破识别', () => {
     }
   }
   assert.equal(sawDoubleJiOrConflict, true, '12年流年循环内应命中至少一次三层四化重灾警报或禄忌交战');
+});
+
+test('analyzeChartDeep：过滤85岁以上超高龄大限且必输出紧接下一大限；buildMultiYearTransitTimeline：精确解析24年劳动节与半年节点', () => {
+  const chenChart = generateChart({
+    year: 2003,
+    month: 6,
+    day: 8,
+    hour: 4,
+    gender: 'male',
+    name: '癸未辰时男',
+  });
+  const chenDiag = analyzeChartDeep(chenChart, { view: 'liunian', liunianYear: 2026 });
+  assert.ok(
+    chenDiag.bestDaXians.every(d => d.startAge <= 78),
+    '一生最起势黄金限不得选入 80 岁以上超高龄限'
+  );
+  assert.ok(
+    chenDiag.riskiestDaXians.every(d => d.startAge <= 78),
+    '一生最易翻车高危限不得选入 112 岁这类超高龄限'
+  );
+  const chenFmt = formatMasterDiagnosis(chenDiag);
+  assert.match(chenFmt, /紧接下一大限（严禁跳过）/);
+
+  const siChart = generateChart({
+    year: 2003,
+    month: 6,
+    day: 8,
+    hour: 5,
+    gender: 'male',
+    name: '癸未巳时男',
+  });
+  const timeline = buildMultiYearTransitTimeline(siChart, {
+    anchorYear: 2026,
+    queryTexts: ['24年劳动节之前十天左右谈的，谈了半年就同居了，2027和明年怎么走？'],
+  });
+  assert.match(timeline, /【多流年时间轴与历史事件确定性回溯】/);
+  assert.match(timeline, /2024 甲辰/);
+  assert.match(timeline, /2024-04-21/);
+  assert.match(timeline, /官禄宫\[丁巳\]/);
+  assert.match(timeline, /2027 丁未/);
+  assert.match(timeline, /2028 戊申/);
 });
