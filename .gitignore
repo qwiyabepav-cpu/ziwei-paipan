@@ -24,3 +24,4 @@ src-tauri/gen/
 *.keystore
 *.jks
 docs/命理资料/02_旧命理资料库/
+mcp-app/dist/
