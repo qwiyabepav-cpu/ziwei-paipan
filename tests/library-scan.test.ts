@@ -653,6 +653,45 @@ test('SQLite 集成验证（若 backend-sync 的 lib/server/db.ts 已合并则�
 
     const resolved = resolveLibraryFilePath(manifest.docs[0].docId, root, { db: dbMod });
     assert.ok(resolved);
+
+    // 验证 SQLite 预切块与 FTS5 倒排索引自动落库，以及统一转译资料库分类/安全排除
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/09_统一转译资料库/转译清单.md'),
+      '# 统一转译资料库清单\n\n官禄事业测试文本超过三十字但不允许进入检索。'
+    );
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/09_统一转译资料库/天纪笔记/旧笔记测试_abc123.md'),
+      '# 旧笔记测试\n\n## 紫微破军与官禄\n\n紫微破军同在丑宫守命时，三方见权禄则利于开创实业。'
+    );
+    const rescan = ensureLibraryScanned({ rootDir: root, db: dbMod, events: eventsMod });
+    assert.equal(rescan.added, 2);
+
+    const chart = generateChart({
+      year: 2003,
+      month: 6,
+      day: 8,
+      hour: 5,
+      gender: 'male',
+    });
+    const hits = retrieveDynamicLibrarySnippets('紫微破军 官禄 开创实业', chart, {
+      rootDir: root,
+      db: dbMod,
+      forceScan: false,
+    });
+    assert.ok(hits.some(h => h.relPath.endsWith('旧笔记测试_abc123.md')), 'SQLite 预切块应命中统一转译旧笔记');
+    assert.equal(
+      hits.some(h => h.relPath.endsWith('转译清单.md')),
+      false,
+      '转译清单.md 不得进入 AI 检索'
+    );
+    assert.equal(
+      categorizeLibraryPath('docs/命理资料/09_统一转译资料库/天纪笔记/旧笔记测试_abc123.md'),
+      '教材与笔记'
+    );
+    assert.equal(
+      categorizeLibraryPath('docs/命理资料/09_统一转译资料库/地脉风水/阳宅_123456.md'),
+      '旧资料库'
+    );
   } finally {
     dbMod.closeDbForTesting?.();
     if (prevDbPath === undefined) delete process.env.ZIWEI_DB_PATH;

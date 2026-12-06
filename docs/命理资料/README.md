@@ -13,6 +13,7 @@
 - `06_天纪逐讲原话/`：导入自上游 `Renhuai123/ziwei-doushu`（`docs/tianji-ziwei/`，CC BY-NC-SA 4.0）的 16 讲《天纪·紫微斗数》带时间码逐讲原话全录，仅供非商业学习与研究引用。
 - `07_三家合并精读终版/`：从上游 `Renhuai123/ziwei-doushu`（`research/nishi-video-reading-final/`，CC BY 4.0，原话部分 CC BY-NC-SA 4.0）三家合并最终版精炼提取的 P01–P37「倪师断法 / 与前集呼应 / 本集摘要」，供阅读与 AI 原典检索。
 - `08_古籍原文与三纪精要/`：整理自上游 `Renhuai123/ziwei-doushu`（MIT / Public Domain）的公版古籍《骨髓赋》《紫微斗数全集精选》《紫微斗数全书精选》及《天纪精要》《地纪精要》《人纪精要》（注：《人纪精要》仅作个人典籍阅读，不接入 AI 命理解盘检索）。
+- `09_统一转译资料库/`：由 `scripts/unify-library.py` 将可提取文本的 `.pdf/.doc/.docx` 命理典籍统一去重转译成的 UTF-8 Markdown（29 份、约 1.30 MB，含 `转译清单.md`；扫描版 PDF 已过滤，原件保留于 `02_旧命理资料库/`）。
 
 ## 校准用途
 

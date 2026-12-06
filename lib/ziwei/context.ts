@@ -1,4 +1,5 @@
 import { BRANCHES, SI_HUA_TABLE, STEMS } from './constants';
+import { analyzeChartDeep, formatMasterDiagnosis } from './inference-engine';
 import { detectPatterns } from './patterns';
 import {
   computeTransitInfo,
@@ -232,6 +233,9 @@ export function buildChartContext(chart: ZiweiChart, options?: ChartContextOptio
     })
     .join('\n');
 
+  const masterDiagnosis = analyzeChartDeep(chart, options);
+  const masterDiagnosisText = formatMasterDiagnosis(masterDiagnosis);
+
   return [
     '【命主基本信息】',
     baseInfoLines,
@@ -250,6 +254,9 @@ export function buildChartContext(chart: ZiweiChart, options?: ChartContextOptio
     '',
     '【当前时间维度与四化飞星】',
     ...timeLines,
+    '',
+    '【宗师确定性推理底稿（邻宫夹拱 · 三层叠化 · 12大限评级 · 破格审计 · 反差与铁断）】',
+    masterDiagnosisText,
     '',
     '【十二宫完整星曜档案】',
     palaceDetails,

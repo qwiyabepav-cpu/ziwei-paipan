@@ -96,7 +96,41 @@ function initSchema(db: DatabaseSync): void {
       deleted_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_library_docs_updated_at ON library_docs (updated_at);
+
+    CREATE TABLE IF NOT EXISTS library_chunks (
+      chunk_id TEXT PRIMARY KEY,
+      doc_id TEXT NOT NULL,
+      rel_path TEXT NOT NULL,
+      category TEXT NOT NULL,
+      title TEXT NOT NULL,
+      heading TEXT NOT NULL,
+      content TEXT NOT NULL,
+      norm_content TEXT NOT NULL,
+      is_table_heavy INTEGER NOT NULL,
+      stars_csv TEXT NOT NULL,
+      palaces_csv TEXT NOT NULL,
+      sihua_csv TEXT NOT NULL,
+      topics_csv TEXT NOT NULL,
+      weight REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_chunks_doc_id ON library_chunks (doc_id);
   `);
+
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS library_chunks_fts
+      USING fts5(chunk_id UNINDEXED, title, heading, content, tokenize='trigram');
+    `);
+  } catch {
+    try {
+      db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS library_chunks_fts
+        USING fts5(chunk_id UNINDEXED, title, heading, content);
+      `);
+    } catch {
+      // 环境不支持 FTS5 时退化为普通 SQLite 表与内存索引
+    }
+  }
 }
 
 function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
@@ -602,4 +636,182 @@ export function markLibraryDocsDeleted(docIds: string[], deletedAt: number): voi
       stmt.run(deletedAt, deletedAt, docId);
     }
   });
+}
+
+/** 预切块典籍检索条目结构 */
+export interface StoredLibraryChunk {
+  chunkId: string;
+  docId: string;
+  relPath: string;
+  category: string;
+  title: string;
+  heading: string;
+  content: string;
+  normContent: string;
+  isTableHeavy: boolean;
+  starsCsv: string;
+  palacesCsv: string;
+  sihuaCsv: string;
+  topicsCsv: string;
+  weight: number;
+}
+
+interface LibraryChunkRow {
+  chunk_id: string;
+  doc_id: string;
+  rel_path: string;
+  category: string;
+  title: string;
+  heading: string;
+  content: string;
+  norm_content: string;
+  is_table_heavy: number;
+  stars_csv: string;
+  palaces_csv: string;
+  sihua_csv: string;
+  topics_csv: string;
+  weight: number;
+}
+
+function mapLibraryChunkRow(row: LibraryChunkRow): StoredLibraryChunk {
+  return {
+    chunkId: String(row.chunk_id),
+    docId: String(row.doc_id),
+    relPath: String(row.rel_path),
+    category: String(row.category),
+    title: String(row.title),
+    heading: String(row.heading),
+    content: String(row.content),
+    normContent: String(row.norm_content),
+    isTableHeavy: Number(row.is_table_heavy) === 1,
+    starsCsv: String(row.stars_csv),
+    palacesCsv: String(row.palaces_csv),
+    sihuaCsv: String(row.sihua_csv),
+    topicsCsv: String(row.topics_csv),
+    weight: Number(row.weight),
+  };
+}
+
+/** 返回当前生效的数据库路径（供缓存键隔离） */
+export function getActiveDbPath(): string {
+  getDb();
+  return getCacheState().dbPath ?? resolveDbPath();
+}
+
+/** 替换指定文档的预切块及 FTS5 索引 */
+export function replaceLibraryChunksForDoc(docId: string, chunks: StoredLibraryChunk[]): void {
+  const db = getDb();
+  withTransaction(db, () => {
+    try {
+      db.prepare(
+        'DELETE FROM library_chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM library_chunks WHERE doc_id = ?)'
+      ).run(docId);
+    } catch {
+      // 忽略 FTS 表不存在情况
+    }
+    db.prepare('DELETE FROM library_chunks WHERE doc_id = ?').run(docId);
+
+    if (!chunks.length) return;
+
+    const insertChunk = db.prepare(`
+      INSERT INTO library_chunks (
+        chunk_id, doc_id, rel_path, category, title, heading, content, norm_content,
+        is_table_heavy, stars_csv, palaces_csv, sihua_csv, topics_csv, weight
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    let insertFts: ReturnType<DatabaseSync['prepare']> | null = null;
+    try {
+      insertFts = db.prepare(
+        'INSERT INTO library_chunks_fts (chunk_id, title, heading, content) VALUES (?, ?, ?, ?)'
+      );
+    } catch {
+      insertFts = null;
+    }
+
+    for (const c of chunks) {
+      insertChunk.run(
+        c.chunkId,
+        c.docId,
+        c.relPath,
+        c.category,
+        c.title,
+        c.heading,
+        c.content,
+        c.normContent,
+        c.isTableHeavy ? 1 : 0,
+        c.starsCsv,
+        c.palacesCsv,
+        c.sihuaCsv,
+        c.topicsCsv,
+        c.weight
+      );
+      if (insertFts) {
+        try {
+          insertFts.run(c.chunkId, c.title, c.heading, c.content);
+        } catch {
+          // ignore FTS row failure
+        }
+      }
+    }
+  });
+}
+
+/** 批量删除已移除文档的预切块及 FTS5 索引 */
+export function deleteLibraryChunksByDocIds(docIds: string[]): void {
+  if (!docIds.length) return;
+  const db = getDb();
+  withTransaction(db, () => {
+    for (const docId of docIds) {
+      try {
+        db.prepare(
+          'DELETE FROM library_chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM library_chunks WHERE doc_id = ?)'
+        ).run(docId);
+      } catch {
+        // ignore FTS error
+      }
+      db.prepare('DELETE FROM library_chunks WHERE doc_id = ?').run(docId);
+    }
+  });
+}
+
+/** 快速检测预切块表是否已非空（0.02ms，避免读取正文） */
+export function hasLibraryChunks(): boolean {
+  const db = getDb();
+  const row = db.prepare('SELECT 1 AS hit FROM library_chunks LIMIT 1').get<{ hit: number }>();
+  return Boolean(row);
+}
+
+/** 列出全部预切块索引条目 */
+export function listAllLibraryChunks(): StoredLibraryChunk[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT chunk_id, doc_id, rel_path, category, title, heading, content, norm_content,
+              is_table_heavy, stars_csv, palaces_csv, sihua_csv, topics_csv, weight
+       FROM library_chunks`
+    )
+    .all<LibraryChunkRow>();
+  return rows.map(mapLibraryChunkRow);
+}
+
+/** 使用 SQLite FTS5 进行快速倒排检索，返回命中 chunkId 列表 */
+export function searchLibraryChunksFts(matchExpr: string, limit = 80): string[] {
+  if (!matchExpr || !matchExpr.trim()) return [];
+  const db = getDb();
+  try {
+    const rows = db
+      .prepare(
+        `SELECT chunk_id
+         FROM library_chunks_fts
+         WHERE library_chunks_fts MATCH ?
+         ORDER BY bm25(library_chunks_fts)
+         LIMIT ?`
+      )
+      .all<{ chunk_id: string }>(matchExpr, limit);
+    return rows.map(r => String(r.chunk_id));
+  } catch {
+    return [];
+  }
 }

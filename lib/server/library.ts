@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import type { StoredLibraryChunk } from '@/lib/server/db';
 import type {
   LibraryBundleResponse,
   LibraryDocFull,
@@ -27,6 +28,12 @@ export interface LibraryDbAdapter {
   markLibraryDocsDeleted(docIds: string[], deletedAt: number): void;
   getMeta(key: string): string | null;
   setMeta(key: string, value: string): void;
+  getActiveDbPath?(): string;
+  hasLibraryChunks?(): boolean;
+  replaceLibraryChunksForDoc?(docId: string, chunks: StoredLibraryChunk[]): void;
+  deleteLibraryChunksByDocIds?(docIds: string[]): void;
+  listAllLibraryChunks?(): StoredLibraryChunk[];
+  searchLibraryChunksFts?(matchExpr: string, limit?: number): string[];
 }
 
 /** Contract subset of `@/lib/server/events` used by the library engine. */
@@ -135,7 +142,9 @@ export function categorizeLibraryPath(relPath: string): string {
     norm.includes('/01_你提供的教材/') ||
     norm.startsWith('01_你提供的教材/') ||
     norm.includes('/08_古籍原文与三纪精要/') ||
-    norm.startsWith('08_古籍原文与三纪精要/')
+    norm.startsWith('08_古籍原文与三纪精要/') ||
+    (norm.includes('/09_统一转译资料库/') &&
+      (norm.includes('/天纪笔记/') || norm.includes('天机道') || norm.includes('天纪') || norm.includes('六神')))
   ) {
     return '教材与笔记';
   }
@@ -149,7 +158,12 @@ export function categorizeLibraryPath(relPath: string): string {
   ) {
     return '视频精读';
   }
-  if (norm.includes('/02_旧命理资料库/') || norm.startsWith('02_旧命理资料库/')) {
+  if (
+    norm.includes('/02_旧命理资料库/') ||
+    norm.startsWith('02_旧命理资料库/') ||
+    norm.includes('/09_统一转译资料库/') ||
+    norm.startsWith('09_统一转译资料库/')
+  ) {
     return '旧资料库';
   }
   return '新增资料';
@@ -564,6 +578,16 @@ export function ensureLibraryScanned(opts?: LibraryScanOptions): LibraryScanResp
 
   if (toUpsert.length > 0) {
     db.upsertLibraryDocs(toUpsert);
+    if (db.replaceLibraryChunksForDoc) {
+      for (const doc of toUpsert) {
+        if (doc.isText && doc.deletedAt === null && doc.contentMd) {
+          db.replaceLibraryChunksForDoc(doc.docId, buildStoredChunksForDoc(doc));
+        } else {
+          db.replaceLibraryChunksForDoc(doc.docId, []);
+        }
+      }
+      invalidateChunkCache();
+    }
   }
 
   const deletedIds: string[] = [];
@@ -576,6 +600,8 @@ export function ensureLibraryScanned(opts?: LibraryScanOptions): LibraryScanResp
   const deleted = deletedIds.length;
   if (deleted > 0) {
     db.markLibraryDocsDeleted(deletedIds, now);
+    db.deleteLibraryChunksByDocIds?.(deletedIds);
+    invalidateChunkCache();
   }
 
   let libraryVersion = db.getLibraryVersion();
@@ -583,6 +609,9 @@ export function ensureLibraryScanned(opts?: LibraryScanOptions): LibraryScanResp
     libraryVersion = db.bumpLibraryVersion();
     events.emitSyncEvent('library-updated', { libraryVersion });
   }
+
+  // 若旧数据库里已有文档但尚无预切块（升级冷启动），自动补齐预切块索引
+  ensureChunksBackfilled(db);
 
   db.setMeta(LAST_SCAN_META_KEY, String(now));
 
@@ -980,12 +1009,404 @@ function shouldIncludeDocInDynamicRetrieval(
   if (norm === 'docs/命理资料/README.md') return false;
   if (norm === 'docs/命理资料/06_天纪逐讲原话/LICENSE.md') return false;
   if (norm === 'docs/命理资料/08_古籍原文与三纪精要/人纪精要.md') return false;
+  if (norm === 'docs/命理资料/09_统一转译资料库/转译清单.md') return false;
+  if (norm.includes('09_统一转译资料库/') && /(人纪|针灸|经方|伤寒|金匮)/.test(norm)) {
+    return false;
+  }
   if (norm.includes('02_旧命理资料库/docs/')) return false;
   if (norm.endsWith('紫微斗数排盘实现规范.md')) return false;
   if (!includeCornellNotes && /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(norm)) {
     return false;
   }
   return true;
+}
+
+function getBaseWeightForDoc(relPath: string, category: string): number {
+  const normDocPath = relPath.split(path.sep).join('/');
+  if (category === '新增资料') return 1.45;
+  if (normDocPath.includes('07_三家合并精读终版/')) return 1.32;
+  if (normDocPath.includes('09_统一转译资料库/天纪笔记/')) return 1.15;
+  if (category === '教材与笔记') return 1.35;
+  if (category === '校勘与规范') return 1.25;
+  if (normDocPath.includes('06_天纪逐讲原话/')) return 1.22;
+  if (category === '视频精读') return 1.2;
+  if (normDocPath.includes('09_统一转译资料库/地脉风水/')) return 0.72;
+  return 0.5;
+}
+
+function buildStoredChunksForDoc(doc: LibraryDocFull): StoredLibraryChunk[] {
+  if (!doc.isText || doc.deletedAt != null || !doc.contentMd) return [];
+  if (!shouldIncludeDocInDynamicRetrieval(doc.relPath, true)) return [];
+
+  const chunks = splitTextIntoChunks(doc.contentMd, doc.title);
+  const weight = getBaseWeightForDoc(doc.relPath, doc.category);
+
+  return chunks.map((chunk, idx) => {
+    const normContent = normalizeSearchText(`${chunk.heading}\n${chunk.text}`);
+    const normForStarMatch = normContent.replace(/紫微斗[数术]/g, '');
+    const stars = SEARCH_STAR_NAMES.filter(s => normForStarMatch.includes(s));
+    const palaces = SEARCH_PALACE_NAMES.filter(p => normContent.includes(p));
+    const sihua = ['化禄', '化权', '化科', '化忌'].filter(sh => normContent.includes(sh));
+    const topics: string[] = [];
+    for (const [topic, re] of TOPIC_KEYWORDS) {
+      if (re.test(normContent)) topics.push(topic);
+    }
+    const prefix =
+      chunk.heading && chunk.heading !== doc.title && !chunk.text.startsWith(chunk.heading)
+        ? `【${chunk.heading}】\n`
+        : '';
+
+    return {
+      chunkId: `${doc.docId}#${idx}`,
+      docId: doc.docId,
+      relPath: doc.relPath,
+      category: doc.category,
+      title: doc.title,
+      heading: chunk.heading,
+      content: `${prefix}${chunk.text}`,
+      normContent,
+      isTableHeavy: chunk.isTableHeavy,
+      starsCsv: stars.join(','),
+      palacesCsv: palaces.join(','),
+      sihuaCsv: sihua.join(','),
+      topicsCsv: topics.join(','),
+      weight,
+    };
+  });
+}
+
+interface CachedPreChunk {
+  chunk: StoredLibraryChunk;
+  isCornellNote: boolean;
+  isClassicOrGeo: boolean;
+  stars: Set<string>;
+  headingStars: Set<string>;
+  palaces: Set<string>;
+  headingPalaces: Set<string>;
+  sihua: Set<string>;
+  topics: Set<string>;
+  bigrams: Set<string>;
+}
+
+interface GlobalChunkCacheState {
+  cacheKey: string;
+  items: CachedPreChunk[];
+}
+
+const GLOBAL_CHUNK_CACHE_KEY = '__ziweiLibraryChunkCache';
+
+function invalidateChunkCache(): void {
+  const g = globalThis as Record<string, unknown>;
+  delete g[GLOBAL_CHUNK_CACHE_KEY];
+}
+
+function ensureChunksBackfilled(db: LibraryDbAdapter): void {
+  if (!db.listAllLibraryChunks || !db.replaceLibraryChunksForDoc) return;
+
+  const metaDocs = db.listLibraryDocs({ includeDeleted: false, includeContent: false });
+  const eligibleDocs = metaDocs.filter(
+    d => d.isText && d.sizeBytes > 20 && shouldIncludeDocInDynamicRetrieval(d.relPath, true)
+  );
+  if (eligibleDocs.length === 0) return;
+
+  const chunkedDocIds = new Set(db.listAllLibraryChunks().map(c => c.docId));
+  const missingDocIds = new Set(
+    eligibleDocs.filter(d => !chunkedDocIds.has(d.docId)).map(d => d.docId)
+  );
+  if (missingDocIds.size === 0) return;
+
+  const fullDocs = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
+  let updatedAny = false;
+  for (const doc of fullDocs) {
+    if (!doc.isText || !missingDocIds.has(doc.docId)) continue;
+    const chunks = buildStoredChunksForDoc(doc);
+    if (chunks.length > 0) {
+      db.replaceLibraryChunksForDoc(doc.docId, chunks);
+      updatedAny = true;
+    }
+  }
+  if (updatedAny) {
+    invalidateChunkCache();
+  }
+}
+
+function getCachedPreChunks(db: LibraryDbAdapter): CachedPreChunk[] | null {
+  if (!db.listAllLibraryChunks) return null;
+
+  const dbPath = db.getActiveDbPath?.() ?? 'default';
+  const ver = db.getLibraryVersion();
+  const key = `${dbPath}::v${ver}`;
+
+  const g = globalThis as Record<string, unknown>;
+  const existing = g[GLOBAL_CHUNK_CACHE_KEY] as GlobalChunkCacheState | undefined;
+  if (existing && existing.cacheKey === key) {
+    return existing.items;
+  }
+
+  ensureChunksBackfilled(db);
+  const rawChunks = db.listAllLibraryChunks();
+  const items: CachedPreChunk[] = rawChunks.map(chunk => {
+    const normHeading = normalizeSearchText(chunk.heading).replace(/紫微斗[数术]/g, '');
+    const normDocPath = chunk.relPath.split(path.sep).join('/');
+    return {
+      chunk,
+      isCornellNote: /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(
+        normDocPath
+      ),
+      isClassicOrGeo:
+        chunk.category === '旧资料库' || normDocPath.includes('09_统一转译资料库/地脉风水/'),
+      stars: new Set(chunk.starsCsv ? chunk.starsCsv.split(',') : []),
+      headingStars: new Set(SEARCH_STAR_NAMES.filter(s => normHeading.includes(s))),
+      palaces: new Set(chunk.palacesCsv ? chunk.palacesCsv.split(',') : []),
+      headingPalaces: new Set(SEARCH_PALACE_NAMES.filter(p => chunk.heading.includes(p))),
+      sihua: new Set(chunk.sihuaCsv ? chunk.sihuaCsv.split(',') : []),
+      topics: new Set(chunk.topicsCsv ? chunk.topicsCsv.split(',') : []),
+      bigrams: getBigrams(chunk.normContent),
+    };
+  });
+
+  g[GLOBAL_CHUNK_CACHE_KEY] = { cacheKey: key, items } satisfies GlobalChunkCacheState;
+  return items;
+}
+
+function buildFtsMatchExpr(
+  normQuery: string,
+  queryStars: string[],
+  queryPalaces: string[],
+  chartFeatures: ExtractedChartFeatures
+): string {
+  const terms = new Set<string>();
+  for (const p of queryPalaces) terms.add(p);
+  for (const s of queryStars) {
+    if (s.length >= 3) terms.add(s);
+  }
+  for (const pat of chartFeatures.patternNames) {
+    if (pat.length >= 3) terms.add(pat);
+  }
+  // 提取提问中的 3~5 字连续中文词片段给 trigram FTS5
+  const cjkRuns = normQuery.match(/[\u4e00-\u9fff]{3,}/g) ?? [];
+  for (const run of cjkRuns) {
+    if (run.length <= 6) {
+      terms.add(run);
+    } else {
+      terms.add(run.slice(0, 4));
+      terms.add(run.slice(-4));
+    }
+    if (terms.size >= 8) break;
+  }
+  const cleanTerms = [...terms]
+    .map(t => t.replace(/"/g, '').trim())
+    .filter(t => t.length >= 3)
+    .slice(0, 8);
+  if (cleanTerms.length === 0) return '';
+  return cleanTerms.map(t => `"${t}"`).join(' OR ');
+}
+
+function scorePreIndexedChunks(
+  items: CachedPreChunk[],
+  ftsHitIds: Set<string>,
+  query: string,
+  chart: ZiweiChart,
+  opts?: { limit?: number; maxChars?: number; includeCornellNotes?: boolean }
+): DynamicLibrarySnippet[] {
+  const limit = Math.max(1, Math.min(10, opts?.limit ?? 5));
+  const maxChars = Math.max(200, opts?.maxChars ?? 2400);
+  const includeCornellNotes = opts?.includeCornellNotes ?? false;
+
+  const normQuery = normalizeSearchText(query ?? '');
+  const queryBigrams = getBigrams(normQuery);
+  const queryStars = SEARCH_STAR_NAMES.filter(s => normQuery.includes(s));
+  const queryPalaces = SEARCH_PALACE_NAMES.filter(p => normQuery.includes(p));
+  const querySiHua = ['化禄', '化权', '化科', '化忌'].filter(sh => normQuery.includes(sh));
+  const matchedTopicIds = new Set<string>();
+  const matchedTopicKeywords = new Set<string>();
+  for (const [topicId, re, words] of TOPIC_KEYWORDS) {
+    if (re.test(normQuery)) {
+      matchedTopicIds.add(topicId);
+      for (const w of words) matchedTopicKeywords.add(w);
+    }
+  }
+
+  const wantsClassics = /易经|周易|卦|六壬|罗盘|阳宅|风水|地纪|地脉/.test(normQuery);
+  const wantsTables = /安星表|规则表|口径|庙旺|长生表|闰月/.test(normQuery);
+  const chartFeatures = extractChartFeatures(chart);
+
+  interface ScoredCandidate {
+    docId: string;
+    title: string;
+    category: string;
+    relPath: string;
+    heading: string;
+    snippet: string;
+    score: number;
+    bigrams: Set<string>;
+  }
+
+  const candidates: ScoredCandidate[] = [];
+
+  for (const item of items) {
+    const { chunk } = item;
+    if (!includeCornellNotes && item.isCornellNote) continue;
+    if (chunk.isTableHeavy && !wantsTables) continue;
+
+    let score = ftsHitIds.has(chunk.chunkId) ? 8 : 0;
+    let queryMatched = ftsHitIds.has(chunk.chunkId);
+
+    for (const star of queryStars) {
+      if (item.stars.has(star)) {
+        score += item.headingStars.has(star) ? 14 : 9;
+        queryMatched = true;
+      }
+    }
+    for (const palace of queryPalaces) {
+      if (item.palaces.has(palace)) {
+        score += item.headingPalaces.has(palace) ? 14 : 9;
+        queryMatched = true;
+      }
+    }
+    for (const sh of querySiHua) {
+      if (item.sihua.has(sh)) {
+        score += 8;
+        queryMatched = true;
+      }
+    }
+    for (const tid of matchedTopicIds) {
+      if (item.topics.has(tid)) {
+        score += 9;
+        queryMatched = true;
+      }
+    }
+    if (matchedTopicKeywords.size > 0) {
+      for (const kw of matchedTopicKeywords) {
+        if (chunk.normContent.includes(kw)) {
+          score += 5;
+          queryMatched = true;
+        }
+      }
+    }
+
+    if (queryBigrams.size > 0) {
+      let bigramHits = 0;
+      for (const bg of queryBigrams) {
+        if (item.bigrams.has(bg)) bigramHits += 1;
+      }
+      if (bigramHits >= 2) queryMatched = true;
+      score += Math.min(18, bigramHits * 2.2);
+    }
+
+    // 命盘硬特征匹配
+    let starHitCount = 0;
+    for (const star of chartFeatures.mingStars) {
+      if (item.stars.has(star)) {
+        score += item.headingStars.has(star) ? 11 : 7;
+        starHitCount += 1;
+      }
+    }
+    for (const star of chartFeatures.shenStars) {
+      if (!chartFeatures.mingStars.has(star) && item.stars.has(star)) {
+        score += 5;
+        starHitCount += 1;
+      }
+    }
+    for (const star of chartFeatures.sanFangStars) {
+      if (!chartFeatures.mingStars.has(star) && !chartFeatures.shenStars.has(star) && item.stars.has(star)) {
+        score += 3;
+        starHitCount += 1;
+      }
+    }
+    if (starHitCount > 4) {
+      score -= (starHitCount - 4) * 2;
+    }
+
+    for (const pat of chartFeatures.patternNames) {
+      if (chunk.normContent.includes(pat)) score += 12;
+    }
+
+    if (item.sihua.has('化忌')) {
+      for (const jiStar of chartFeatures.jiStars) {
+        if (item.stars.has(jiStar)) score += 8;
+      }
+      for (const jiPal of chartFeatures.jiPalaces) {
+        if (item.palaces.has(jiPal)) score += 6;
+      }
+    }
+
+    if (chartFeatures.ziweiBranch && chunk.normContent.includes(`紫微在${chartFeatures.ziweiBranch}`)) {
+      score += 10;
+    }
+
+    const hasSpecificTopic =
+      matchedTopicKeywords.size > 0 || queryStars.length > 0 || queryPalaces.length > 0;
+    if (hasSpecificTopic && !queryMatched) {
+      score *= 0.45;
+    }
+
+    if (score <= 8) continue;
+
+    if (chunk.content.length >= 90 && chunk.content.length <= 460) {
+      score += 2.5;
+    }
+
+    const effectiveWeight = item.isClassicOrGeo && wantsClassics ? Math.max(chunk.weight, 1.1) : chunk.weight;
+    score *= effectiveWeight;
+
+    candidates.push({
+      docId: chunk.docId,
+      title: chunk.title,
+      category: chunk.category,
+      relPath: chunk.relPath,
+      heading: chunk.heading,
+      snippet: chunk.content,
+      score,
+      bigrams: item.bigrams,
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const distinctDocsCount = new Set(candidates.map(c => c.docId)).size;
+
+  const selected: DynamicLibrarySnippet[] = [];
+  const selectedBigrams: Set<string>[] = [];
+  const docCounts = new Map<string, number>();
+  let usedChars = 0;
+
+  for (const cand of candidates) {
+    if (selected.length >= limit) break;
+    const perDocCap =
+      distinctDocsCount < 2
+        ? limit
+        : cand.category === '旧资料库' && !wantsClassics
+          ? 1
+          : 2;
+    if ((docCounts.get(cand.docId) ?? 0) >= perDocCap) continue;
+    if (selected.length > 0 && usedChars + cand.snippet.length > maxChars) continue;
+
+    let duplicate = false;
+    for (const prev of selectedBigrams) {
+      if (bigramSimilarity(cand.bigrams, prev) > 0.62) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+
+    const clippedSnippet =
+      cand.snippet.length > maxChars ? `${cand.snippet.slice(0, maxChars - 1)}…` : cand.snippet;
+
+    selected.push({
+      docId: cand.docId,
+      title: cand.title,
+      category: cand.category,
+      relPath: cand.relPath,
+      heading: cand.heading,
+      snippet: clippedSnippet,
+    });
+    selectedBigrams.push(cand.bigrams);
+    docCounts.set(cand.docId, (docCounts.get(cand.docId) ?? 0) + 1);
+    usedChars += clippedSnippet.length;
+  }
+
+  return selected;
 }
 
 interface ExtractedChartFeatures {
@@ -1103,23 +1524,12 @@ export function scoreChunksForQuery(
     if (!doc.isText || doc.deletedAt != null || !doc.contentMd) continue;
     if (!shouldIncludeDocInDynamicRetrieval(doc.relPath, includeCornellNotes)) continue;
 
-    const normDocPath = doc.relPath.split(path.sep).join('/');
+    const normDocPath = doc.relPath.replace(/\\/g, '/');
     const categoryMultiplier =
-      doc.category === '新增资料'
-        ? 1.45
-        : normDocPath.includes('07_三家合并精读终版/')
-          ? 1.32
-          : doc.category === '教材与笔记'
-            ? 1.35
-            : doc.category === '校勘与规范'
-              ? 1.25
-              : normDocPath.includes('06_天纪逐讲原话/')
-                ? 1.22
-                : doc.category === '视频精读'
-                  ? 1.2
-                  : wantsClassics
-                    ? 1.1
-                    : 0.5;
+      wantsClassics &&
+      (doc.category === '旧资料库' || normDocPath.includes('09_统一转译资料库/地脉风水/'))
+        ? 1.1
+        : getBaseWeightForDoc(doc.relPath, doc.category);
 
     const chunks = splitTextIntoChunks(doc.contentMd, doc.title);
     for (const chunk of chunks) {
@@ -1312,16 +1722,15 @@ export function retrieveDynamicLibrarySnippets(
 ): DynamicLibrarySnippet[] {
   const rootDir = opts?.rootDir ?? process.cwd();
   const resolvedRoot = path.resolve(rootDir);
-  let docs: LibraryDocFull[] = [];
 
   try {
     const db = opts?.db ?? getDefaultDb();
-    let existing = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
     const now = Date.now();
     const lastScanAt = lastAutoScanByRoot.get(resolvedRoot) ?? 0;
+    const hasDocs = db.listLibraryDocs({ includeDeleted: false, includeContent: false }).length > 0;
     const shouldAutoScan =
       opts?.forceScan === true ||
-      existing.length === 0 ||
+      !hasDocs ||
       (!opts?.db && opts?.forceScan !== false && now - lastScanAt >= AUTO_SCAN_THROTTLE_MS);
 
     if (shouldAutoScan) {
@@ -1330,16 +1739,39 @@ export function retrieveDynamicLibrarySnippets(
       if (!opts?.db) {
         startLibraryWatcher(rootDir, { db, events: opts?.events });
       }
-      existing = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
     }
-    docs = existing;
+
+    const preChunks = getCachedPreChunks(db);
+    if (preChunks && preChunks.length > 0) {
+      const normQuery = normalizeSearchText(query ?? '');
+      const queryStars = SEARCH_STAR_NAMES.filter(s => normQuery.includes(s));
+      const queryPalaces = SEARCH_PALACE_NAMES.filter(p => normQuery.includes(p));
+      const ftsExpr = buildFtsMatchExpr(
+        normQuery,
+        queryStars,
+        queryPalaces,
+        extractChartFeatures(chart)
+      );
+      const ftsHitIds = new Set(
+        ftsExpr && db.searchLibraryChunksFts ? db.searchLibraryChunksFts(ftsExpr, 80) : []
+      );
+      return scorePreIndexedChunks(preChunks, ftsHitIds, query, chart, {
+        limit: opts?.limit,
+        maxChars: opts?.maxChars,
+      });
+    }
+
+    const docs = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
+    return scoreChunksForQuery(docs, query, chart, {
+      limit: opts?.limit,
+      maxChars: opts?.maxChars,
+    });
   } catch {
     // Graceful fallback when SQLite DB is unavailable (e.g. standalone unit checks)
-    docs = scanDirectoryToRecords(rootDir);
+    const docs = scanDirectoryToRecords(rootDir);
+    return scoreChunksForQuery(docs, query, chart, {
+      limit: opts?.limit,
+      maxChars: opts?.maxChars,
+    });
   }
-
-  return scoreChunksForQuery(docs, query, chart, {
-    limit: opts?.limit,
-    maxChars: opts?.maxChars,
-  });
 }
