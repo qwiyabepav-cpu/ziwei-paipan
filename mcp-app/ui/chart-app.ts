@@ -301,7 +301,8 @@ function renderAll() {
 
   $('chart-subtitle').textContent = `${b.name || '命主'} · ${yinYang}${genderLabel} · ${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时 · ${chart.wuxingJuName}`;
   $('profile-count-badge').textContent = String(savedProfiles.length);
-  $('sample-banner').classList.toggle('hidden', !isDefaultSample);
+  const formOpen = !$('drawer-form').classList.contains('hidden');
+  $('sample-banner').classList.toggle('hidden', !isDefaultSample || formOpen);
 
   syncFormInputs(b, viewState);
   renderProfiles(savedProfiles, payload.activeProfileId ?? undefined);
@@ -423,7 +424,7 @@ function renderBoard(payload: ChartPayload) {
       : '';
 
     const minorsHtml = minors.length > 0
-      ? `<div class="stars-aux">${minors.map(s => `<span class="aux-minor">${esc(s.name)}</span>`).join('')}</div>`
+      ? `<div class="stars-minor">${minors.map(s => `<span class="aux-minor">${esc(s.name)}</span>`).join('')}</div>`
       : '';
 
     const tBadges = transitBadges[branch] ?? [];
@@ -487,7 +488,7 @@ function renderBoard(payload: ChartPayload) {
           : `<div class="center-meta">童限未起运 · 首限 ${chart.daXians[0]?.startAge ?? '?'} 岁起</div>`
       }
       ${transitCenterHtml}
-      <div class="center-meta" style="font-family:var(--font-mono);font-size:9.5px;">
+      <div class="center-meta center-lunar">
         农历 ${chart.lunarInfo.lunarYear}年${chart.lunarInfo.isLeapMonth ? '闰' : ''}${chart.lunarInfo.lunarMonth}月${chart.lunarInfo.lunarDay}日 · ${BRANCHES[chart.birthInfo.hour]}时${chart.birthInfo.isLateZi ? '(晚子)' : ''}
       </div>
     </div>
@@ -826,12 +827,33 @@ function initStaticSelectOptions() {
 }
 
 function wireDomEvents() {
+  const syncBannerForDrawer = () => {
+    const isDefault = Boolean(state.payload?.isDefaultSample);
+    const formOpen = !$('drawer-form').classList.contains('hidden');
+    $('sample-banner').classList.toggle('hidden', !isDefault || formOpen);
+  };
+
   const toggleDrawer = (id: string) => {
     ['drawer-form', 'drawer-infer', 'drawer-profiles'].forEach(d => {
       if (d !== id) $(d).classList.add('hidden');
     });
     $(id).classList.toggle('hidden');
+    syncBannerForDrawer();
   };
+
+  $('btn-toggle-scale').addEventListener('click', () => {
+    const root = document.documentElement;
+    const isLarge = root.dataset.scale === 'large';
+    if (isLarge) {
+      delete root.dataset.scale;
+      $('btn-toggle-scale').textContent = '字号 · 标准';
+      $('btn-toggle-scale').classList.remove('active');
+    } else {
+      root.dataset.scale = 'large';
+      $('btn-toggle-scale').textContent = '字号 · 大字';
+      $('btn-toggle-scale').classList.add('active');
+    }
+  });
 
   $('btn-toggle-form').addEventListener('click', () => toggleDrawer('drawer-form'));
   $('btn-open-form-inline').addEventListener('click', () => toggleDrawer('drawer-form'));
@@ -842,6 +864,7 @@ function wireDomEvents() {
     btn.addEventListener('click', () => {
       const target = btn.dataset.close;
       if (target) $(target).classList.add('hidden');
+      syncBannerForDrawer();
     });
   });
 
