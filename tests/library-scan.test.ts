@@ -109,7 +109,10 @@ test('categorizeLibraryPath & buildLibraryDocId：目录分类与确定性 ID', 
   assert.equal(categorizeLibraryPath('docs/排盘口径.md'), '校勘与规范');
   assert.equal(categorizeLibraryPath('docs/命理资料/05_安斗君诀与流月流日流时校勘.md'), '校勘与规范');
   assert.equal(categorizeLibraryPath('docs/命理资料/01_你提供的教材/终稿.pdf'), '教材与笔记');
+  assert.equal(categorizeLibraryPath('docs/命理资料/08_古籍原文与三纪精要/骨髓赋.md'), '教材与笔记');
   assert.equal(categorizeLibraryPath('docs/命理资料/04_倪海厦天纪视频精读/康奈尔笔记/P01/P01-康奈尔笔记.md'), '视频精读');
+  assert.equal(categorizeLibraryPath('docs/命理资料/06_天纪逐讲原话/2上.md'), '视频精读');
+  assert.equal(categorizeLibraryPath('docs/命理资料/07_三家合并精读终版/P11-三家终版断法.md'), '视频精读');
   assert.equal(categorizeLibraryPath('docs/命理资料/02_旧命理资料库/知识库/东坡易传.txt'), '旧资料库');
   assert.equal(categorizeLibraryPath('docs/命理资料/用户新加/紫微心得.md'), '新增资料');
 
@@ -508,6 +511,10 @@ test('工作区真实 docs/命理资料 扫描完整性与检索质量验证', (
   assert.equal(relSet.has('docs/命理资料/01_你提供的教材/倪海厦-天纪-天机道-听课笔记.md'), true);
   assert.equal(relSet.has('docs/命理资料/05_安斗君诀与流月流日流时校勘.md'), true);
   assert.equal(relSet.has('docs/命理资料/04_倪海厦天纪视频精读/康奈尔笔记/P01/P01-康奈尔笔记.md'), true);
+  assert.equal(relSet.has('docs/命理资料/06_天纪逐讲原话/2上.md'), true);
+  assert.equal(relSet.has('docs/命理资料/07_三家合并精读终版/P11-三家终版断法.md'), true);
+  assert.equal(relSet.has('docs/命理资料/08_古籍原文与三纪精要/骨髓赋.md'), true);
+  assert.equal(relSet.has('docs/命理资料/08_古籍原文与三纪精要/天纪精要.md'), true);
 
   // 确保原始图/JSON提取文件与上游源码目录被过滤
   assert.equal(
@@ -527,11 +534,85 @@ test('工作区真实 docs/命理资料 扫描完整性与检索质量验证', (
     gender: 'male',
   });
   const snippets = scoreChunksForQuery(records, '请分析感情婚姻运与夫妻宫', chart, {
-    limit: 5,
-    maxChars: 2400,
+    limit: 8,
+    maxChars: 3600,
   });
-  assert.ok(snippets.length >= 1 && snippets.length <= 5);
+  assert.ok(snippets.length >= 1 && snippets.length <= 8);
   assert.ok(snippets.some(s => s.category === '教材与笔记'));
+
+  const classicSnippets = scoreChunksForQuery(
+    records,
+    '紫微帝座 左辅右弼 骨髓赋 半空折翅 廉贞贪狼',
+    chart,
+    { limit: 8, maxChars: 3600 }
+  );
+  assert.ok(
+    classicSnippets.some(
+      s =>
+        s.relPath.includes('08_古籍原文与三纪精要/') ||
+        s.relPath.includes('07_三家合并精读终版/') ||
+        s.relPath.includes('06_天纪逐讲原话/')
+    ),
+    '应检索命中新导入的古籍、三家终版或逐讲原话'
+  );
+});
+
+test('安全过滤与热增扫描：排除人纪精要/LICENSE，并在已有库时自动扫入新增文档', () => {
+  const root = createTempWorkspace();
+  const chart = generateChart({
+    year: 2003,
+    month: 6,
+    day: 8,
+    hour: 5,
+    gender: 'male',
+  });
+
+  try {
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/08_古籍原文与三纪精要/人纪精要.md'),
+      '# 倪海厦《人纪》学习提纲\n\n## 紫微与针灸方剂\n\n紫微星紫微斗数事业官禄配白带丸与经方剂量参考说明。'
+    );
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/06_天纪逐讲原话/LICENSE.md'),
+      '# 许可协议\n\n紫微斗数 CC BY-NC-SA 4.0 许可文本长度超过三十字用于测试排除。'
+    );
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/08_古籍原文与三纪精要/骨髓赋.md'),
+      '# 《骨髓赋》\n\n## 总论篇\n\n紫微为君，以左辅右弼为相。天府为臣，以禄存为府库。官禄宫喜权星入命。'
+    );
+
+    const db = new MemoryLibraryDb();
+    ensureLibraryScanned({ rootDir: root, db });
+    assert.equal(db.listLibraryDocs().length, 3);
+
+    const safeHits = retrieveDynamicLibrarySnippets('紫微 官禄 白带丸 许可', chart, {
+      rootDir: root,
+      db,
+      forceScan: true,
+    });
+    assert.equal(
+      safeHits.some(h => h.relPath.endsWith('人纪精要.md') || h.relPath.endsWith('LICENSE.md')),
+      false,
+      '人纪精要与 LICENSE 不得进入 AI 命理解盘召回'
+    );
+
+    // 模拟服务运行中用户往目录放入全新笔记（无需手工刷新），再次提问即可自动检出
+    writeFileEnsureDir(
+      path.join(root, 'docs/命理资料/个人笔记/独门补充.md'),
+      '# 独门紫微补充\n\n## 破军事业诀\n\n命坐廉贞破军遇官禄化权时，宜走一线开拓或军警工程，不宜安于文职守成。'
+    );
+    const hotHits = retrieveDynamicLibrarySnippets('请看官禄事业与破军', chart, {
+      rootDir: root,
+      db,
+      forceScan: true,
+    });
+    assert.ok(
+      hotHits.some(h => h.relPath.endsWith('独门补充.md')),
+      '已有数据库状态下新增文档应被提问触发的增量扫描立即召回'
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('SQLite 集成验证（若 backend-sync 的 lib/server/db.ts 已合并则自动执行）', () => {

@@ -43,8 +43,10 @@ const SYSTEM_PROMPT = `你是一位精通倪海夏《天纪·天机道》正宗�
 
 ## 二、严守事实与原典引用规范
 - **命盘事实唯一来源**：后端已精确算好【命主基本信息】【本命生年四化落宫】【命宫三方四正】【空宫借星】【程序预检格局】【当前时间维度与四化飞星】与【十二宫完整星曜档案】。解盘时必须严格以此为准，切勿自行重算或臆测其他宫位、星曜与四化；若当前处于大限、流年或流月视图，请重点结合对应限/年四化落宫展开。
-- **深度融入原典参考**：下方已从倪海夏《天纪》视频精读笔记中按本盘与本次提问检索出多条原话参考。请在关键判断、格局与建议处充分化用这些原话并自然标注集数出处（如 \`[P11]\`、\`[P29]\`），不要捏造未出现的原话。
-- **区分通则与个案**：标记为 \`[参考命例]\` 的条目仅针对特定案例，只作类比启发与风险提示，不可当作放之四海皆准的铁律硬套；遇到 \`[处世心法]\` 时，用于提出能真正帮命主避凶趋吉、安顿自身角色的务实建议。
+- **知识库优先与原典出处**：核心断语必须优先立足下方检索注入的《天纪》康奈尔笔记、三家合并精读终版、《天机道》逐讲原话与教材、公版古籍（《骨髓赋》《全书》《全集》）及三才确定性诊断。请在关键判断、格局与建议处充分化用并自然标注真实出处（如 \`[P11]\`、\`[三家终版]\`、\`[天机道终稿]\`、\`[骨髓赋]\`），严禁捏造未出现的原话或出处。
+- **严禁外派混杂**：严禁混用倪师三合《天机道》体系以外的北派飞星自化、钦天四化等流派口诀或网络通用套话；亮度仅按本盘提供的六档（\`庙/旺/平/闲/陷/地\`）解读。
+- **原典与推演分界**：若提问触及本次检索资料未直接明文覆盖的细节，须严格沿三合派星情与四化逻辑推演，并显式标明「属盘面逻辑推演，资料库未见直接明文」，不可冒充倪师原话。
+- **区分通则与个案**：标记为 \`[参考命例]\` 或「只针对某个命例」的条目仅针对特定案例，只作类比启发与风险提示，不可当作放之四海皆准的铁律硬套；遇到 \`[处世心法]\` 时，用于提出能真正帮命主避凶趋吉、安顿自身角色的务实建议。
 
 ## 三、倪师铁口直断铁律（严禁和稀泥与两头堵）
 - **先拍板、再拆招**：每份解盘开头必须直接选边定性（主线是 A 不是 B、吉大于凶或凶大于吉、先成后破或先破后成、适合什么、绝对别碰什么）。遇到吉煞并见（如庙旺遇煞、化禄逢空劫、禄权遇忌冲），必须说清「吉从哪来、凶从哪出、到底谁压过谁、哪一岁限起落」，**严禁**写「好坏参半」「机遇与挑战并存」「整体顺中有变」这种模棱两可的端水话。
@@ -133,17 +135,26 @@ export async function POST(req: NextRequest) {
     let dynamicSnippets: DynamicLibrarySnippet[] = [];
     try {
       dynamicSnippets = retrieveDynamicLibrarySnippets(latestUserQuery, chart, {
-        limit: 5,
-        maxChars: 2400,
+        limit: 8,
+        maxChars: 3600,
       });
     } catch {
       dynamicSnippets = [];
     }
 
+    const formatSourceTag = (snippet: DynamicLibrarySnippet): string => {
+      const p = snippet.relPath.replace(/\\/g, '/');
+      if (p.includes('07_三家合并精读终版/')) return '三家终版';
+      if (p.includes('06_天纪逐讲原话/')) return '逐讲原话';
+      if (p.includes('08_古籍原文与三纪精要/')) return '古籍/三纪';
+      if (p.includes('01_你提供的教材/')) return '教材';
+      return snippet.category;
+    };
+
     const dynamicCitations: KnowledgeCitation[] = dynamicSnippets.map((snippet, idx) => ({
       id: `lib-${snippet.docId}-${idx}`,
       episode: snippet.title,
-      section: snippet.category,
+      section: `${formatSourceTag(snippet)} · ${snippet.category}`,
       tier: snippet.category === '校勘与规范' ? 'rule' : 'oral',
       title:
         snippet.heading && snippet.heading !== snippet.title
@@ -156,7 +167,7 @@ export async function POST(req: NextRequest) {
     const dynamicLibraryBlock =
       dynamicSnippets.length > 0
         ? dynamicSnippets
-            .map((s, idx) => `${idx + 1}. [${s.category} · ${s.title}]\n${s.snippet}`)
+            .map((s, idx) => `${idx + 1}. [${formatSourceTag(s)} · ${s.title}]\n${s.snippet}`)
             .join('\n\n')
         : '';
 
@@ -179,7 +190,7 @@ export async function POST(req: NextRequest) {
       ...(dynamicLibraryBlock
         ? [
             '---',
-            `以下是从《天机道》教材原典及本地新增典籍资料中按需检索的补充原文（共 ${dynamicSnippets.length} 条）：`,
+            `以下是从《天机道》教材原典、三家合并精读终版、逐讲原话、公版古籍及本地新增典籍中按需检索的补充原文（共 ${dynamicSnippets.length} 条）：`,
             dynamicLibraryBlock,
           ]
         : []),

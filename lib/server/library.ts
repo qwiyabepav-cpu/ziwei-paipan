@@ -131,10 +131,22 @@ export function categorizeLibraryPath(relPath: string): string {
   if (norm === 'docs/排盘口径.md' || norm.includes('/05_安斗君诀') || norm.startsWith('docs/命理资料/05_安斗君诀')) {
     return '校勘与规范';
   }
-  if (norm.includes('/01_你提供的教材/') || norm.startsWith('01_你提供的教材/')) {
+  if (
+    norm.includes('/01_你提供的教材/') ||
+    norm.startsWith('01_你提供的教材/') ||
+    norm.includes('/08_古籍原文与三纪精要/') ||
+    norm.startsWith('08_古籍原文与三纪精要/')
+  ) {
     return '教材与笔记';
   }
-  if (norm.includes('/04_倪海厦天纪视频精读/') || norm.startsWith('04_倪海厦天纪视频精读/')) {
+  if (
+    norm.includes('/04_倪海厦天纪视频精读/') ||
+    norm.startsWith('04_倪海厦天纪视频精读/') ||
+    norm.includes('/06_天纪逐讲原话/') ||
+    norm.startsWith('06_天纪逐讲原话/') ||
+    norm.includes('/07_三家合并精读终版/') ||
+    norm.startsWith('07_三家合并精读终版/')
+  ) {
     return '视频精读';
   }
   if (norm.includes('/02_旧命理资料库/') || norm.startsWith('02_旧命理资料库/')) {
@@ -794,12 +806,14 @@ const SEARCH_PALACE_NAMES = [
 ];
 
 const TOPIC_KEYWORDS: Array<[string, RegExp, string[]]> = [
-  ['love', /感情|婚姻|夫妻|结婚|配偶|桃花|离婚|婚恋|另一半|伴侣|克夫|克妻/, ['夫妻', '婚姻', '桃花', '感情', '配偶']],
-  ['career', /事业|官禄|工作|换工作|创业|公职|职业|升职|老板|仕途|上班|跳槽/, ['官禄', '事业', '武官', '文官', '创业', '公职']],
-  ['wealth', /财运|财帛|赚钱|发财|钱财|投资|理财|合伙|买房|田宅|破财|收入/, ['财帛', '田宅', '正财', '横财', '禄存', '化禄']],
-  ['health', /健康|疾厄|身体|疾病|手术|生病|寿|伤病|病症|脏腑|肝|肾|胃|心|肺/, ['疾厄', '脏腑', '肝', '肾', '肺', '胃', '脾', '心']],
-  ['personality', /性格|特质|个性|脾气|长相|外貌|相貌|心性|面相/, ['性情', '长相', '相貌', '面相', '个性']],
+  ['love', /感情|婚姻|夫妻|结婚|配偶|桃花|烂桃花|分手|冷战|催婚|相亲|离婚|婚恋|另一半|伴侣|克夫|克妻/, ['夫妻', '婚姻', '桃花', '感情', '配偶']],
+  ['career', /事业|官禄|工作|换工作|跳槽|考公|考编|副业|创业|公职|职业|升职|老板|上司|职场|仕途|上班/, ['官禄', '事业', '武官', '文官', '创业', '公职']],
+  ['wealth', /财运|财帛|赚钱|发财|钱财|投资|理财|合伙|买房|田宅|破财|收入|借贷|担保/, ['财帛', '田宅', '正财', '横财', '禄存', '化禄']],
+  ['health', /健康|疾厄|身体|疾病|手术|生病|寿|伤病|病症|脏腑|失眠|熬夜|焦虑|内耗|体检|肝|肾|胃|心|肺/, ['疾厄', '脏腑', '肝', '肾', '肺', '胃', '脾', '心']],
+  ['personality', /性格|特质|个性|脾气|长相|外貌|相貌|心性|面相|内耗|敏感/, ['性情', '长相', '相貌', '面相', '个性']],
+  ['family', /父母|原生家庭|子女|六亲|兄弟|姐妹|父亲|母亲|长辈/, ['父母', '兄弟', '子女', '六亲', '家庭']],
   ['daxian', /大限|大运|流年|流月|流日|流时|斗君|今年|明年|\d{4}年|运势/, ['大限', '大运', '流年', '斗君', '流月']],
+  ['fengshui', /阳宅|风水|地脉|搬家|租房|买房|装修|卧室|房间|床位|书桌|朝向|方位|厨房|厕所/, ['阳宅', '方位', '八卦', '地脉', '厨房', '卧室']],
   ['rules', /口径|闰月|晚子时|真太阳|亮度|庙旺|安星|长生|经度/, ['口径', '闰月', '庙旺', '长生', '真太阳']],
 ];
 
@@ -964,6 +978,8 @@ function shouldIncludeDocInDynamicRetrieval(
 ): boolean {
   const norm = relPath.split(path.sep).join('/');
   if (norm === 'docs/命理资料/README.md') return false;
+  if (norm === 'docs/命理资料/06_天纪逐讲原话/LICENSE.md') return false;
+  if (norm === 'docs/命理资料/08_古籍原文与三纪精要/人纪精要.md') return false;
   if (norm.includes('02_旧命理资料库/docs/')) return false;
   if (norm.endsWith('紫微斗数排盘实现规范.md')) return false;
   if (!includeCornellNotes && /04_倪海厦天纪视频精读\/康奈尔笔记\/P\d+\/P\d+-康奈尔笔记\.md$/i.test(norm)) {
@@ -1087,18 +1103,23 @@ export function scoreChunksForQuery(
     if (!doc.isText || doc.deletedAt != null || !doc.contentMd) continue;
     if (!shouldIncludeDocInDynamicRetrieval(doc.relPath, includeCornellNotes)) continue;
 
+    const normDocPath = doc.relPath.split(path.sep).join('/');
     const categoryMultiplier =
       doc.category === '新增资料'
         ? 1.45
-        : doc.category === '教材与笔记'
-          ? 1.35
-          : doc.category === '校勘与规范'
-            ? 1.25
-            : doc.category === '视频精读'
-              ? 1.2
-              : wantsClassics
-                ? 1.1
-                : 0.5;
+        : normDocPath.includes('07_三家合并精读终版/')
+          ? 1.32
+          : doc.category === '教材与笔记'
+            ? 1.35
+            : doc.category === '校勘与规范'
+              ? 1.25
+              : normDocPath.includes('06_天纪逐讲原话/')
+                ? 1.22
+                : doc.category === '视频精读'
+                  ? 1.2
+                  : wantsClassics
+                    ? 1.1
+                    : 0.5;
 
     const chunks = splitTextIntoChunks(doc.contentMd, doc.title);
     for (const chunk of chunks) {
@@ -1237,7 +1258,7 @@ export function scoreChunksForQuery(
         ? limit
         : cand.category === '旧资料库' && !wantsClassics
           ? 1
-          : 3;
+          : 2;
     if ((docCounts.get(cand.docId) ?? 0) >= perDocCap) continue;
     if (selected.length > 0 && usedChars + cand.snippet.length > maxChars) continue;
 
@@ -1269,9 +1290,13 @@ export function scoreChunksForQuery(
   return selected;
 }
 
+const AUTO_SCAN_THROTTLE_MS = 3000;
+const lastAutoScanByRoot = new Map<string, number>();
+
 /**
  * Retrieves top relevant excerpts from local textbooks, calibration specs, and user-added docs
- * to enrich AI chart interpretation prompts.
+ * to enrich AI chart interpretation prompts. Automatically triggers throttled incremental scan
+ * so newly dropped markdown/text docs take effect without manual rescan.
  */
 export function retrieveDynamicLibrarySnippets(
   query: string,
@@ -1282,16 +1307,29 @@ export function retrieveDynamicLibrarySnippets(
     rootDir?: string;
     db?: LibraryDbAdapter;
     events?: LibraryEventsAdapter;
+    forceScan?: boolean;
   }
 ): DynamicLibrarySnippet[] {
   const rootDir = opts?.rootDir ?? process.cwd();
+  const resolvedRoot = path.resolve(rootDir);
   let docs: LibraryDocFull[] = [];
 
   try {
     const db = opts?.db ?? getDefaultDb();
     let existing = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
-    if (existing.length === 0) {
+    const now = Date.now();
+    const lastScanAt = lastAutoScanByRoot.get(resolvedRoot) ?? 0;
+    const shouldAutoScan =
+      opts?.forceScan === true ||
+      existing.length === 0 ||
+      (!opts?.db && opts?.forceScan !== false && now - lastScanAt >= AUTO_SCAN_THROTTLE_MS);
+
+    if (shouldAutoScan) {
       ensureLibraryScanned({ rootDir, db, events: opts?.events });
+      lastAutoScanByRoot.set(resolvedRoot, now);
+      if (!opts?.db) {
+        startLibraryWatcher(rootDir, { db, events: opts?.events });
+      }
       existing = db.listLibraryDocs({ includeDeleted: false, includeContent: true });
     }
     docs = existing;
