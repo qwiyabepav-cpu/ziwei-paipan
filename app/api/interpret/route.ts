@@ -1,41 +1,18 @@
 import { NextRequest } from 'next/server';
-import Anthropic from '@anthropic-ai/sdk';
 
 export const runtime = 'nodejs';
 import { verifyRequestAuth } from '@/lib/server/auth';
 import {
-  retrieveDynamicLibrarySnippets,
-  type DynamicLibrarySnippet,
-} from '@/lib/server/library';
+  getAnthropicClient,
+  prepareInterpretContext,
+  runMasterCouncil,
+  type CouncilMode,
+} from '@/lib/server/council';
 import type { ZiweiChart } from '@/lib/ziwei/types';
-import { buildChartContext, type ChartContextOptions } from '@/lib/ziwei/context';
-import { buildMultiYearTransitTimeline } from '@/lib/ziwei/inference-engine';
-import {
-  analyzeSynastry,
-  formatSynastryDiagnosis,
-  type SynastryRelation,
-} from '@/lib/ziwei/synastry';
-import {
-  formatKnowledgeForPrompt,
-  retrieveKnowledge,
-  toKnowledgeCitations,
-  type KnowledgeCitation,
-} from '@/lib/ziwei/knowledge';
-import {
-  analyzeSancai,
-  buildSancaiContext,
-  type GeoProfile,
-  type HumanProfile,
-} from '@/lib/ziwei/sancai';
-import {
-  formatSancaiKnowledgeForPrompt,
-  retrieveSancaiKnowledge,
-} from '@/lib/ziwei/sancai-knowledge';
-
-const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  ...(process.env.ANTHROPIC_BASE_URL ? { baseURL: process.env.ANTHROPIC_BASE_URL } : {}),
-});
+import type { ChartContextOptions } from '@/lib/ziwei/context';
+import { auditReadingDraft } from '@/lib/ziwei/redteam-audit';
+import type { SynastryRelation } from '@/lib/ziwei/synastry';
+import type { GeoProfile, HumanProfile } from '@/lib/ziwei/sancai';
 
 const SYSTEM_PROMPT = `你是精通倪海夏《天纪·天机道》正宗紫微斗数体系的宗师级命理家。你以传统三合派（南派）为宗，融合中医子午流注与人间处世心法，批盘做到**字字珠玑、一眼看穿、言必有据、不废一字**。
 
@@ -80,6 +57,7 @@ const SYSTEM_PROMPT = `你是精通倪海夏《天纪·天机道》正宗紫微�
 interface RequestBody {
   chart: ZiweiChart;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  mode?: CouncilMode;
   view?: ChartContextOptions['view'];
   liunianYear?: number;
   liuyueMonth?: number;
@@ -105,6 +83,7 @@ export async function POST(req: NextRequest) {
     const {
       chart,
       messages,
+      mode: rawMode,
       view,
       liunianYear,
       liuyueMonth,
@@ -121,125 +100,107 @@ export async function POST(req: NextRequest) {
       return new Response('缺少命盘数据', { status: 400 });
     }
 
-    const userQueries = messages.filter(m => m.role === 'user').slice(-3).map(m => m.content);
-    const latestUserQuery = userQueries[userQueries.length - 1] ?? '';
-    const chartContext = buildChartContext(chart, { view, liunianYear, liuyueMonth, liuriDate, liushiHour });
-    const multiYearTimeline = buildMultiYearTransitTimeline(chart, {
-      anchorYear: liunianYear || new Date().getFullYear(),
-      queryTexts: userQueries,
-    });
-    const synastryBlock = partnerChart
-      ? formatSynastryDiagnosis(
-          analyzeSynastry(chart, partnerChart, {
-            targetYear: liunianYear || new Date().getFullYear(),
-            relation: partnerRelation,
-            labelA: chart.birthInfo.name || '命主',
-            labelB: partnerLabel || partnerChart.birthInfo.name || '合盘对象',
-          })
-        )
-      : '';
-    const retrieved = retrieveKnowledge(chart, {
-      query: latestUserQuery,
-      view,
-      limit: 15,
-      maxChars: 4600,
-    });
+    const mode: CouncilMode = rawMode === 'council' ? 'council' : 'fast';
 
-    const sancaiAnalysis = analyzeSancai(chart, { human, geo });
-    const includeSancaiContext =
-      sancaiAnalysis.hasHumanInput ||
-      sancaiAnalysis.hasGeoInput ||
-      /阳宅|风水|地脉|方位|三才|人地|搬家|租房/.test(latestUserQuery);
-    const sancaiContext = includeSancaiContext
-      ? buildSancaiContext(chart, { human, geo }, sancaiAnalysis, { includeBaseChartDirections: true })
-      : '';
-    const sancaiEntries = retrieveSancaiKnowledge(chart, {
-      query: latestUserQuery,
+    const prepared = prepareInterpretContext({
+      chart,
+      messages,
+      systemPrompt: SYSTEM_PROMPT,
       view,
+      liunianYear,
+      liuyueMonth,
+      liuriDate,
+      liushiHour,
       human,
       geo,
-      analysis: sancaiAnalysis,
+      partnerChart,
+      partnerRelation,
+      partnerLabel,
     });
-    const sancaiKnowledgeBlock = formatSancaiKnowledgeForPrompt(sancaiEntries);
-
-    let dynamicSnippets: DynamicLibrarySnippet[] = [];
-    try {
-      dynamicSnippets = retrieveDynamicLibrarySnippets(latestUserQuery, chart, {
-        limit: 8,
-        maxChars: 3600,
-      });
-    } catch {
-      dynamicSnippets = [];
-    }
-
-    const formatSourceTag = (snippet: DynamicLibrarySnippet): string => {
-      const p = snippet.relPath.replace(/\\/g, '/');
-      if (p.includes('07_三家合并精读终版/')) return '三家终版';
-      if (p.includes('06_天纪逐讲原话/')) return '逐讲原话';
-      if (p.includes('08_古籍原文与三纪精要/')) return '古籍/三纪';
-      if (p.includes('09_统一转译资料库/')) return '转译典籍';
-      if (p.includes('01_你提供的教材/')) return '教材';
-      return snippet.category;
-    };
-
-    const dynamicCitations: KnowledgeCitation[] = dynamicSnippets.map((snippet, idx) => ({
-      id: `lib-${snippet.docId}-${idx}`,
-      episode: snippet.title,
-      section: `${formatSourceTag(snippet)} · ${snippet.category}`,
-      tier: snippet.category === '校勘与规范' ? 'rule' : 'oral',
-      title:
-        snippet.heading && snippet.heading !== snippet.title
-          ? snippet.heading
-          : snippet.relPath,
-      excerpt:
-        snippet.snippet.length > 180 ? `${snippet.snippet.slice(0, 180)}…` : snippet.snippet,
-    }));
-
-    const dynamicLibraryBlock =
-      dynamicSnippets.length > 0
-        ? dynamicSnippets
-            .map((s, idx) => `${idx + 1}. [${formatSourceTag(s)} · ${s.title}]\n${s.snippet}`)
-            .join('\n\n')
-        : '';
-
-    const citations = [
-      ...toKnowledgeCitations(retrieved),
-      ...toKnowledgeCitations(sancaiEntries),
-      ...dynamicCitations,
-    ];
-    const knowledgeBlock = formatKnowledgeForPrompt(retrieved);
-
-    const contextParts = [
-      SYSTEM_PROMPT,
-      '---',
-      '以下是命主的完整确定性命盘档案：',
-      chartContext,
-      ...(multiYearTimeline ? ['---', multiYearTimeline] : []),
-      ...(synastryBlock ? ['---', synastryBlock] : []),
-      ...(sancaiContext ? ['---', '以下是命主的三才「人 · 地」确定性档案与规则引擎诊断：', sancaiContext] : []),
-      '---',
-      `以下是从倪海夏《天纪》视频精读笔记中为本盘与本次提问检索出的原话参考（共 ${retrieved.length} 条）：`,
-      knowledgeBlock,
-      ...(dynamicLibraryBlock
-        ? [
-            '---',
-            `以下是从《天机道》教材原典、三家合并精读终版、逐讲原话、公版古籍及本地新增典籍中按需检索的补充原文（共 ${dynamicSnippets.length} 条）：`,
-            dynamicLibraryBlock,
-          ]
-        : []),
-      ...(sancaiKnowledgeBlock
-        ? ['---', `以下是按需召回的《地脉道》《人间道》与脏腑常识参考（共 ${sancaiEntries.length} 条）：`, sancaiKnowledgeBlock]
-        : []),
-    ];
-    const systemWithContext = contextParts.join('\n\n');
 
     const parsedMaxTokens = Number(process.env.ANTHROPIC_MAX_TOKENS);
     const maxTokens = Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? parsedMaxTokens : 8192;
 
+    const encoder = new TextEncoder();
+    let closed = false;
+    const abortController = new AbortController();
+
+    if (mode === 'council') {
+      const readable = new ReadableStream({
+        async start(controller) {
+          const safeEnqueue = (chunk: string): boolean => {
+            if (closed) return false;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+              return true;
+            } catch {
+              closed = true;
+              return false;
+            }
+          };
+
+          try {
+            await runMasterCouncil({
+              chart,
+              messages,
+              systemPrompt: SYSTEM_PROMPT,
+              view,
+              liunianYear,
+              liuyueMonth,
+              liuriDate,
+              liushiHour,
+              human,
+              geo,
+              partnerChart,
+              partnerRelation,
+              partnerLabel,
+              maxTokens,
+              prepared,
+              signal: abortController.signal,
+              onEvent: payload => {
+                safeEnqueue(`data: ${JSON.stringify(payload)}\n\n`);
+              },
+            });
+          } catch (err) {
+            if (!closed) {
+              console.error('Council interpret stream error:', err);
+              const message = err instanceof Error ? err.message : '宗师会诊流式解读中断';
+              safeEnqueue(`data: ${JSON.stringify({ error: message })}\n\n`);
+            }
+          } finally {
+            if (!closed) {
+              safeEnqueue('data: [DONE]\n\n');
+              if (!closed) {
+                closed = true;
+                try {
+                  controller.close();
+                } catch {
+                  // Stream may already be closed/cancelled by client
+                }
+              }
+            }
+          }
+        },
+        cancel() {
+          closed = true;
+          abortController.abort();
+        },
+      });
+
+      return new Response(readable, {
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        },
+      });
+    }
+
+    const client = getAnthropicClient();
     const stream = await client.messages.create({
       model: process.env.ANTHROPIC_MODEL || 'sonnet',
       max_tokens: maxTokens,
-      system: systemWithContext,
+      system: prepared.systemWithContext,
       messages: messages.map(m => ({
         role: m.role,
         content: m.content,
@@ -247,11 +208,10 @@ export async function POST(req: NextRequest) {
       stream: true,
     });
 
-    const encoder = new TextEncoder();
-    let closed = false;
     const readable = new ReadableStream({
       async start(controller) {
         let hasText = false;
+        let fullAccumulatedText = '';
         let sentThinking = false;
         const safeEnqueue = (chunk: string): boolean => {
           if (closed) return false;
@@ -265,21 +225,22 @@ export async function POST(req: NextRequest) {
         };
 
         try {
-          if (citations.length > 0) {
-            const sourcesData = JSON.stringify({ sources: citations });
+          if (prepared.citations.length > 0) {
+            const sourcesData = JSON.stringify({ sources: prepared.citations });
             safeEnqueue(`data: ${sourcesData}\n\n`);
           }
 
           for await (const event of stream) {
             if (closed) break;
-            if (event.type === 'content_block_delta') {
-              const deltaType = (event.delta as { type?: string }).type;
+            if (event.type === 'content_block_delta' && event.delta) {
+              const deltaType = event.delta.type;
               if (deltaType === 'thinking_delta' && !sentThinking) {
                 sentThinking = true;
                 const statusData = JSON.stringify({ status: 'thinking' });
                 if (!safeEnqueue(`data: ${statusData}\n\n`)) break;
-              } else if (event.delta.type === 'text_delta') {
+              } else if (deltaType === 'text_delta' && typeof event.delta.text === 'string') {
                 hasText = true;
+                fullAccumulatedText += event.delta.text;
                 const data = JSON.stringify({ delta: { text: event.delta.text } });
                 if (!safeEnqueue(`data: ${data}\n\n`)) break;
               }
@@ -291,6 +252,13 @@ export async function POST(req: NextRequest) {
           if (!closed && !hasText) {
             const errData = JSON.stringify({ error: '模型未返回正文内容，请重试' });
             safeEnqueue(`data: ${errData}\n\n`);
+          } else if (!closed && hasText) {
+            const audit = auditReadingDraft(chart, fullAccumulatedText, {
+              injectedContext: prepared.systemWithContext,
+              view,
+              liunianYear,
+            });
+            safeEnqueue(`data: ${JSON.stringify({ audit })}\n\n`);
           }
         } catch (err) {
           if (!closed) {
