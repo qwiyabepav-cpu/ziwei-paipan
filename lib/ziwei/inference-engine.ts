@@ -1,3 +1,4 @@
+import { matchAtomicRules, type AtomicRule } from './atomic-rules';
 import { BRANCHES, SI_HUA_TABLE, STEMS } from './constants';
 import { detectPatterns } from './patterns';
 import { evaluateStarSystems, type StarSystemMatch } from './star-systems';
@@ -86,6 +87,7 @@ export interface MasterDiagnosis {
   calibrationClues: string[];
   hardJudgments: HardJudgmentItem[];
   starSystemVerdicts?: StarSystemMatch[];
+  atomicRulesMatched?: AtomicRule[];
 }
 
 const SI_HUA_ORDER: readonly SiHua[] = ['禄', '权', '科', '忌'];
@@ -1081,6 +1083,7 @@ export function analyzeChartDeep(chart: ZiweiChart, options?: InferenceOptions):
   const personaContrast = buildPersonaContrast(chart, palaceByBranch);
   const { clues, judgments } = buildCalibrationAndHardJudgments(chart, palaceByBranch, clampings);
   const starSystemVerdicts = evaluateStarSystems(chart);
+  const atomicRulesMatched = matchAtomicRules(chart, undefined, { limit: 5 });
 
   return {
     clampings,
@@ -1093,6 +1096,7 @@ export function analyzeChartDeep(chart: ZiweiChart, options?: InferenceOptions):
     calibrationClues: clues,
     hardJudgments: judgments,
     starSystemVerdicts,
+    atomicRulesMatched,
   };
 }
 
@@ -1196,6 +1200,15 @@ export function formatMasterDiagnosis(diag: MasterDiagnosis): string {
     }
   } else {
     lines.push('   - 三方未触及特例专条，直取命身三方主星庙陷与四化叠宫断');
+  }
+
+  lines.push('9. 【原典原子规则直查】（离线高速倒排命中）：');
+  if (diag.atomicRulesMatched && diag.atomicRulesMatched.length > 0) {
+    for (const r of diag.atomicRulesMatched.slice(0, 5)) {
+      lines.push(`   - [${r.source}] ${r.title}：${r.verdict}`);
+    }
+  } else {
+    lines.push('   - 未命中额外原子规则条目');
   }
 
   return lines.join('\n');

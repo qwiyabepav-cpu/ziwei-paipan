@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { retrieveDynamicLibrarySnippets, type LibraryDbAdapter } from '../lib/server/library';
+import { formatAtomicRulesForPrompt, matchAtomicRules } from '../lib/ziwei/atomic-rules';
 import { assertValidSolarDate, generateChart } from '../lib/ziwei/algorithm';
 import {
   inferBirthHours,
@@ -1288,6 +1289,7 @@ export async function runCli(argv: string[]): Promise<number> {
         ? generateChart(parseBirthInfoFromFlags(flags))
         : generateChart({ year: 1990, month: 1, day: 1, hour: 0, gender: 'male' });
 
+      const atomicRules = matchAtomicRules(chart, query, { limit });
       const videoEntries = retrieveKnowledge(chart, { query, limit });
       const dbPath = process.env.ZIWEI_DB_PATH?.trim() || path.join(process.cwd(), 'data', 'ziwei.db');
       const dbExists = fs.existsSync(dbPath);
@@ -1304,6 +1306,7 @@ export async function runCli(argv: string[]): Promise<number> {
               query,
               hasBirthChart: hasBirth,
               dbPresent: dbExists,
+              atomicRules,
               videoEntries,
               librarySnippets,
             },
@@ -1313,9 +1316,11 @@ export async function runCli(argv: string[]): Promise<number> {
         );
       } else {
         console.log(`【知识库检索引擎 · "${query}"】(${dbExists ? 'SQLite FTS+倒排索引' : '无data/ziwei.db·直接扫描docs/回退模式'})\n`);
-        console.log(`一、视频精读康奈尔笔记 (${videoEntries.length} 条)：`);
+        console.log(`一、原子规则库命中 (${atomicRules.length} 条)：`);
+        console.log(atomicRules.length > 0 ? formatAtomicRulesForPrompt(atomicRules) : '（未命中原子规则条目）');
+        console.log(`\n二、视频精读康奈尔笔记 (${videoEntries.length} 条)：`);
         console.log(videoEntries.length > 0 ? formatKnowledgeForPrompt(videoEntries) : '（未命中相关视频精读条目）');
-        console.log(`\n二、教材与本地全量典籍 (${librarySnippets.length} 条)：`);
+        console.log(`\n三、教材与本地全量典籍 (${librarySnippets.length} 条)：`);
         if (librarySnippets.length > 0) {
           librarySnippets.forEach((s, i) => {
             console.log(`${i + 1}. [${s.category} · ${s.title}${s.heading ? ` / ${s.heading}` : ''}]\n${s.snippet}\n`);
