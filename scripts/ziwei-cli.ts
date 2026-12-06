@@ -359,7 +359,7 @@ export function renderChartAscii(
     hourBranch: opts?.hourBranch,
   });
 
-  const cellWidth = compact ? 18 : 26;
+  const cellWidth = compact ? 18 : 30;
   const cellHeight = compact ? 5 : 7;
   const centerWidth = cellWidth * 2 + 1;
 

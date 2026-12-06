@@ -25,8 +25,12 @@
       </div>
       <div class="topbar-actions">
         <button type="button" id="btn-toggle-scale" class="btn-pill" title="切换盘面与正文显示字号">字号 · 标准</button>
+        <button type="button" id="btn-toggle-theme" class="btn-pill" title="切换暗金夜色 / 宣纸浅色主题">主题</button>
+        <button type="button" id="btn-copy-chart" class="btn-pill" title="复制完整命盘与宗师推理底稿">复制盘面</button>
         <button type="button" id="btn-toggle-form" class="btn-pill">生辰</button>
         <button type="button" id="btn-toggle-infer" class="btn-pill">定生时</button>
+        <button type="button" id="btn-toggle-sancai" class="btn-pill">三才</button>
+        <button type="button" id="btn-toggle-synastry" class="btn-pill">合盘</button>
         <button type="button" id="btn-toggle-profiles" class="btn-pill">存档 <span id="profile-count-badge" class="badge-mini">0</span></button>
       </div>
     </header>
@@ -39,7 +43,7 @@
     <!-- 生辰表单抽屉 -->
     <section id="drawer-form" class="drawer hidden">
       <div class="drawer-head">
-        <strong>排盘生辰设定（默认公历 · 不做经度校正）</strong>
+        <strong>排盘生辰设定（支持公历 / 农历 · 默认不做经度校正）</strong>
         <button type="button" class="btn-close" data-close="drawer-form">×</button>
       </div>
       <form id="birth-form" class="form-grid">
@@ -55,15 +59,22 @@
           </select>
         </label>
         <label class="field">
-          <span>公历年</span>
+          <span>历法</span>
+          <select id="inp-calendar">
+            <option value="solar">公历</option>
+            <option value="lunar">农历</option>
+          </select>
+        </label>
+        <label class="field">
+          <span id="lbl-year">公历年</span>
           <input type="number" id="inp-year" min="1900" max="2100" required />
         </label>
         <label class="field">
-          <span>公历月</span>
+          <span id="lbl-month">公历月</span>
           <input type="number" id="inp-month" min="1" max="12" required />
         </label>
         <label class="field">
-          <span>公历日</span>
+          <span id="lbl-day">公历日</span>
           <input type="number" id="inp-day" min="1" max="31" required />
         </label>
         <label class="field">
@@ -86,6 +97,10 @@
         <label class="field-check">
           <input type="checkbox" id="inp-latezi" />
           <span>晚子时 (23:00–24:00 算当日)</span>
+        </label>
+        <label class="field-check hidden" id="wrap-leap-month">
+          <input type="checkbox" id="inp-leap" />
+          <span>农历闰月</span>
         </label>
         <div class="form-actions">
           <button type="submit" class="btn-primary">立即排盘</button>
@@ -140,10 +155,170 @@
       <div id="infer-results" class="infer-results"></div>
     </section>
 
+    <!-- 天人地三才档案抽屉 -->
+    <section id="drawer-sancai" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>天 · 人 · 地三才补充档案（保存后自动注入 AI 解盘上下文）</strong>
+        <button type="button" class="btn-close" data-close="drawer-sancai">×</button>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>头顶发旋</span>
+          <select id="sc-hair">
+            <option value="">未填写</option>
+            <option value="center_left">居中 / 偏左</option>
+            <option value="right">偏右</option>
+            <option value="double">双旋</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>婚恋状态</span>
+          <select id="sc-marital">
+            <option value="">未填写</option>
+            <option value="single">单身</option>
+            <option value="dating">恋爱中</option>
+            <option value="married">已婚</option>
+            <option value="divorced">离异</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>职业 / 行业</span>
+          <input type="text" id="sc-occupation" placeholder="例：软件工程师 / 公务员 / 创业" />
+        </label>
+        <label class="field">
+          <span>现居城市</span>
+          <input type="text" id="sc-city" placeholder="例：杭州 / 北京 / 成都" />
+        </label>
+        <label class="field">
+          <span>阳宅坐向 / 大门朝向</span>
+          <select id="sc-door">
+            <option value="">未填写</option>
+            <option value="N">正北 (坎)</option>
+            <option value="NE">东北 (艮)</option>
+            <option value="E">正东 (震)</option>
+            <option value="SE">东南 (巽)</option>
+            <option value="S">正南 (离)</option>
+            <option value="SW">西南 (坤)</option>
+            <option value="W">正西 (兑)</option>
+            <option value="NW">西北 (乾)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>厨房方位</span>
+          <select id="sc-kitchen">
+            <option value="">未填写</option>
+            <option value="N">正北</option>
+            <option value="NE">东北</option>
+            <option value="E">正东</option>
+            <option value="SE">东南</option>
+            <option value="S">正南</option>
+            <option value="SW">西南</option>
+            <option value="W">正西</option>
+            <option value="NW">西北</option>
+            <option value="CENTER">中宫</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>厕所方位</span>
+          <select id="sc-toilet">
+            <option value="">未填写</option>
+            <option value="N">正北</option>
+            <option value="NE">东北</option>
+            <option value="E">正东</option>
+            <option value="SE">东南</option>
+            <option value="S">正南</option>
+            <option value="SW">西南</option>
+            <option value="W">正西</option>
+            <option value="NW">西北</option>
+            <option value="CENTER">中宫</option>
+          </select>
+        </label>
+        <label class="field field-wide">
+          <span>现实过往大事 / 当前最困扰的事</span>
+          <input type="text" id="sc-notes" placeholder="例：父亲做机械农机具、2022换工作、近期纠结是否辞职创业或买房" />
+        </label>
+        <div class="form-actions">
+          <button type="button" id="btn-save-sancai" class="btn-primary">保存三才并同步 AI</button>
+          <button type="button" id="btn-ask-sancai" class="btn-secondary">⚡ 三才合参精批</button>
+        </div>
+      </div>
+      <div id="sancai-preview" class="infer-results"></div>
+    </section>
+
+    <!-- 双盘合参抽屉 -->
+    <section id="drawer-synastry" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>双盘合参（零 API 瞬算轴线互扣 / 双煞 / 同步流年）</strong>
+        <button type="button" class="btn-close" data-close="drawer-synastry">×</button>
+      </div>
+      <div class="form-grid">
+        <label class="field field-wide">
+          <span>快速载入对方档案</span>
+          <select id="syn-preset">
+            <option value="">-- 从本地或 Web 存档快速填入，或下方手动输入 --</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>对方称呼</span>
+          <input type="text" id="syn-name" placeholder="例：伴侣 / 合伙人" value="合盘对象" />
+        </label>
+        <label class="field">
+          <span>对方性别</span>
+          <select id="syn-gender">
+            <option value="female">女</option>
+            <option value="male">男</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>关系类型</span>
+          <select id="syn-relation">
+            <option value="love">恋爱 / 夫妻伴侣</option>
+            <option value="business">事业合伙 / 上下级</option>
+            <option value="family">亲子 / 父母家人</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>公历年</span>
+          <input type="number" id="syn-year" min="1900" max="2100" value="1992" />
+        </label>
+        <label class="field">
+          <span>月</span>
+          <input type="number" id="syn-month" min="1" max="12" value="8" />
+        </label>
+        <label class="field">
+          <span>日</span>
+          <input type="number" id="syn-day" min="1" max="31" value="20" />
+        </label>
+        <label class="field">
+          <span>时辰</span>
+          <select id="syn-hour">
+            <option value="0">子时</option>
+            <option value="1">丑时</option>
+            <option value="2">寅时</option>
+            <option value="3">卯时</option>
+            <option value="4">辰时</option>
+            <option value="5">巳时</option>
+            <option value="6" selected>午时</option>
+            <option value="7">未时</option>
+            <option value="8">申时</option>
+            <option value="9">酉时</option>
+            <option value="10">戌时</option>
+            <option value="11">亥时</option>
+          </select>
+        </label>
+        <div class="form-actions">
+          <button type="button" id="btn-run-synastry" class="btn-primary">立即双盘合参</button>
+          <button type="button" id="btn-ask-synastry" class="btn-secondary hidden">⚡ 精批双盘</button>
+          <button type="button" id="btn-extreme-synastry" class="btn-extreme hidden">🔥 极限双盘会诊</button>
+        </div>
+      </div>
+      <div id="synastry-results" class="infer-results"></div>
+    </section>
+
     <!-- 已保存档案抽屉 -->
     <section id="drawer-profiles" class="drawer hidden">
       <div class="drawer-head">
-        <strong>已保存命盘档案（持久化存储）</strong>
+        <strong>已保存命盘档案（本地插件库 + Web/手机同步库）</strong>
         <button type="button" class="btn-close" data-close="drawer-profiles">×</button>
       </div>
       <div id="profiles-list" class="profiles-list"></div>
@@ -194,6 +369,21 @@
         <span class="leg-hint">点击宫位连线三方四正 · 点星曜/格局精批</span>
       </div>
 
+      <!-- 一键发问与极限会诊动作栏 -->
+      <section class="ai-bar" aria-label="AI 精批与会诊快捷动作">
+        <div class="ai-bar-primary">
+          <button type="button" id="btn-quick-overview" class="btn-primary">⚡ 全盘精批</button>
+          <button type="button" id="btn-extreme-council" class="btn-extreme" title="并行派出3路专家子智能体 + 独立红队审计复核">🔥 极限会诊</button>
+        </div>
+        <div class="ai-bar-topics" id="ai-topic-chips">
+          <button type="button" class="topic-chip" data-topic="感情婚姻">感情婚姻</button>
+          <button type="button" class="topic-chip" data-topic="事业官禄">事业官禄</button>
+          <button type="button" class="topic-chip" data-topic="财运置产">财运置产</button>
+          <button type="button" class="topic-chip" data-topic="流年运势">流年运势</button>
+          <button type="button" class="topic-chip" data-topic="健康疾厄">健康疾厄</button>
+        </div>
+      </section>
+
       <!-- 预检格局条 -->
       <section id="patterns-strip" class="patterns-strip hidden">
         <div class="strip-title">预检格局（点击查看并可直问 AI）</div>
@@ -208,7 +398,8 @@
             <div id="inspector-sub" class="inspector-sub"></div>
           </div>
           <div class="inspector-head-actions">
-            <button type="button" id="btn-ask-ai" class="btn-ask">问 AI 精批此项</button>
+            <button type="button" id="btn-ask-ai" class="btn-ask">⚡ 精批此项</button>
+            <button type="button" id="btn-ask-extreme" class="btn-extreme">🔥 极限会诊</button>
             <button type="button" id="btn-close-inspector" class="btn-close">×</button>
           </div>
         </div>
@@ -219,7 +410,7 @@
       <section id="diagnosis-card" class="diagnosis-card hidden">
         <div class="diagnosis-tabs">
           <button type="button" class="diag-tab active" data-tab="overview">三层叠化 · 夹宫 · 反差</button>
-          <button type="button" class="diag-tab" data-tab="daxian">12 大限攻守时间轴</button>
+          <button type="button" class="diag-tab" data-tab="daxian">12 大限攻守时间轴（可点击联动）</button>
           <button type="button" class="diag-tab" data-tab="rules">星系断语 · 原典规则</button>
         </div>
         <div id="diagnosis-body" class="diagnosis-body"></div>

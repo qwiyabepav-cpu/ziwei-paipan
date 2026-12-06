@@ -1024,3 +1024,97 @@ button {
   .center-title { font-size: 15px; }
   .center-box { padding: 5px 10px; font-size: 12px; }
 }
+
+/* Borrowed stars hint, Extreme Council action bar & clickable DaXian rows */
+.borrowed-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--tx-3);
+  font-style: italic;
+}
+
+.ai-bar {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--bdr-med);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-bar-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-bar-topics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-extreme {
+  padding: 6px 14px;
+  border-radius: 7px;
+  border: 1px solid rgba(229, 116, 104, 0.55);
+  background: linear-gradient(135deg, rgba(166, 52, 41, 0.92), rgba(182, 92, 42, 0.92));
+  color: #FFF9F2;
+  font-size: 13px;
+  font-weight: 700;
+  transition: filter 0.14s ease;
+}
+
+.btn-extreme:hover {
+  filter: brightness(1.08);
+}
+
+.topic-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--bdr-med);
+  background: var(--bg-0);
+  color: var(--tx-1);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.topic-chip:hover {
+  border-color: var(--ac-bdr);
+  background: var(--ac-bg);
+  color: var(--ac-dim);
+}
+
+.dx-row.clickable {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.dx-row.clickable:hover {
+  border-color: var(--ac-bdr);
+  background: var(--surface-alt);
+}
+
+.profile-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tx-2);
+  margin: 6px 0 2px;
+}
+
+.badge-web {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(118, 170, 239, 0.14);
+  color: var(--quan);
+  border: 1px solid rgba(118, 170, 239, 0.36);
+  font-weight: 600;
+}

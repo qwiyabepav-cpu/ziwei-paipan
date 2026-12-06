@@ -96,6 +96,21 @@ interface SavedProfile {
   name: string;
   birthInfo: BirthInfo;
   updatedAt: string;
+  source?: 'local' | 'web';
+}
+
+interface SancaiDataLocal {
+  human?: Record<string, string>;
+  geo?: Record<string, string>;
+  notes?: string;
+}
+
+interface SynastryPreview {
+  requestedRelation: string;
+  diagnosisText: string;
+  summary: string;
+  relation: string;
+  riskYears: Array<{ year: number; ganzhi: string; ageA: number; ageB: number; level: string; summary: string }>;
 }
 
 interface ChartPayload {
@@ -113,6 +128,9 @@ interface ChartPayload {
   };
   starSystems: Array<{ name: string; polarity: string; palaceName: string; palaceBranch: number; ganzhi: string; borrowed: boolean; verdict: string; actionHint: string; source: string }>;
   atomicRules: Array<{ id: string; title: string; verdict: string; quote: string; source: string; tier: string }>;
+  fullChartContext: string;
+  sancaiData?: SancaiDataLocal | null;
+  sancaiSummary?: string;
   viewState: {
     view: TimeView;
     liunianYear: number;
@@ -121,6 +139,7 @@ interface ChartPayload {
     liushiHour: number;
   };
   savedProfiles: SavedProfile[];
+  webProfiles?: SavedProfile[];
   activeProfileId?: string | null;
   isDefaultSample: boolean;
 }
@@ -180,12 +199,18 @@ const state: {
   activeDiagTab: 'overview' | 'daxian' | 'rules';
   focus: FocusItem | null;
   palaceInspectionHtml: string;
+  themeOverride: 'light' | 'dark' | null;
+  lastSynastry: SynastryPreview | null;
+  connected: boolean;
 } = {
   payload: null,
   selectedBranch: null,
   activeDiagTab: 'overview',
   focus: null,
   palaceInspectionHtml: '',
+  themeOverride: null,
+  lastSynastry: null,
+  connected: false,
 };
 
 const app = new App({ name: '紫微宗师排盘', version: '1.0.0' }, {});
@@ -294,22 +319,58 @@ function renderAll() {
   const payload = state.payload;
   if (!payload) return;
 
-  const { chart, transit, patterns, viewState, savedProfiles, isDefaultSample } = payload;
+  const { chart, patterns, viewState, savedProfiles, webProfiles = [], isDefaultSample } = payload;
   const yinYang = chart.lunarInfo.yearStem % 2 === 0 ? '阳' : '阴';
   const genderLabel = chart.birthInfo.gender === 'male' ? '男' : '女';
   const b = chart.birthInfo;
 
   $('chart-subtitle').textContent = `${b.name || '命主'} · ${yinYang}${genderLabel} · ${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时 · ${chart.wuxingJuName}`;
-  $('profile-count-badge').textContent = String(savedProfiles.length);
+  $('profile-count-badge').textContent = String(savedProfiles.length + webProfiles.length);
   const formOpen = !$('drawer-form').classList.contains('hidden');
   $('sample-banner').classList.toggle('hidden', !isDefaultSample || formOpen);
 
   syncFormInputs(b, viewState);
-  renderProfiles(savedProfiles, payload.activeProfileId ?? undefined);
+  syncSancaiInputs(payload.sancaiData);
+  renderSynastryPresets(savedProfiles, webProfiles);
+  renderProfiles(savedProfiles, webProfiles, payload.activeProfileId ?? undefined);
   renderViewControls(viewState);
   renderBoard(payload);
   renderPatterns(patterns);
   renderDiagnosis(payload);
+  void syncFullModelContext(state.focus ?? undefined);
+}
+
+function syncSancaiInputs(sc?: SancaiDataLocal | null) {
+  const h = sc?.human ?? {};
+  const g = sc?.geo ?? {};
+  (document.getElementById('sc-hair') as HTMLSelectElement).value = h.hairWhorl ?? '';
+  (document.getElementById('sc-marital') as HTMLSelectElement).value = h.maritalStatus ?? '';
+  (document.getElementById('sc-occupation') as HTMLInputElement).value = h.occupation ?? '';
+  (document.getElementById('sc-city') as HTMLInputElement).value = g.currentCity ?? '';
+  (document.getElementById('sc-door') as HTMLSelectElement).value = g.doorDir ?? '';
+  (document.getElementById('sc-kitchen') as HTMLSelectElement).value = g.kitchenDir ?? '';
+  (document.getElementById('sc-toilet') as HTMLSelectElement).value = g.toiletDir ?? '';
+  (document.getElementById('sc-notes') as HTMLInputElement).value = sc?.notes ?? '';
+  const prev = $('sancai-preview');
+  prev.innerHTML = state.payload?.sancaiSummary
+    ? `<div class="insp-block"><div class="insp-block-title">当前已生效的三才诊断摘要</div><pre style="white-space:pre-wrap;margin:0;font:inherit;">${esc(state.payload.sancaiSummary)}</pre></div>`
+    : '';
+}
+
+function renderSynastryPresets(localProfiles: SavedProfile[], webProfiles: SavedProfile[]) {
+  const sel = document.getElementById('syn-preset') as HTMLSelectElement;
+  const items = [
+    ...localProfiles.map(p => ({ ...p, tag: '本地' })),
+    ...webProfiles.map(p => ({ ...p, tag: 'Web库' })),
+  ];
+  const prevVal = sel.value;
+  sel.innerHTML = `<option value="">-- 从本地或 Web 存档快速填入，或下方手动输入 --</option>${items
+    .map(p => {
+      const b = p.birthInfo;
+      return `<option value="${esc(p.id)}">[${p.tag}] ${esc(p.name)} (${b.year}-${b.month}-${b.day} ${BRANCHES[b.hour]}时 ${b.gender === 'male' ? '男' : '女'})</option>`;
+    })
+    .join('')}`;
+  if (prevVal && items.some(i => i.id === prevVal)) sel.value = prevVal;
 }
 
 function syncFormInputs(b: BirthInfo, viewState: ChartPayload['viewState']) {
@@ -340,30 +401,55 @@ function renderViewControls(viewState: ChartPayload['viewState']) {
   $('wrap-liushi-hour').classList.toggle('hidden', viewState.view !== 'liushi');
 }
 
-function renderProfiles(profiles: SavedProfile[], activeId?: string) {
+function renderProfiles(profiles: SavedProfile[], webProfiles: SavedProfile[], activeId?: string) {
   const container = $('profiles-list');
-  if (profiles.length === 0) {
-    container.innerHTML = '<div class="profile-meta">暂无本地存档。填写生辰后点击「保存至档案」即可持久化记录。</div>';
+  if (profiles.length === 0 && webProfiles.length === 0) {
+    container.innerHTML = '<div class="profile-meta">暂无存档。填写生辰后点击「保存至档案」即可持久化记录。</div>';
     return;
   }
-  container.innerHTML = profiles
-    .map(p => {
-      const b = p.birthInfo;
-      const isAct = p.id === activeId;
-      return `
-        <div class="profile-item ${isAct ? 'active' : ''}">
-          <div>
-            <div><strong>${esc(p.name)}</strong> ${isAct ? '<span class="badge-mini">当前</span>' : ''}</div>
-            <div class="profile-meta">${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子)' : ''} · ${b.gender === 'male' ? '男' : '女'}</div>
-          </div>
-          <div class="profile-btns">
-            <button type="button" class="btn-mini" data-load-profile="${esc(p.id)}">载入</button>
-            <button type="button" class="btn-secondary" data-del-profile="${esc(p.id)}">删</button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
+
+  const localHtml = profiles.length > 0
+    ? `<div class="profile-section-title">本地侧边栏存档 (${profiles.length})</div>${profiles
+        .map(p => {
+          const b = p.birthInfo;
+          const isAct = p.id === activeId;
+          return `
+            <div class="profile-item ${isAct ? 'active' : ''}">
+              <div>
+                <div><strong>${esc(p.name)}</strong> ${isAct ? '<span class="badge-mini">当前</span>' : ''}</div>
+                <div class="profile-meta">${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子)' : ''} · ${b.gender === 'male' ? '男' : '女'}</div>
+              </div>
+              <div class="profile-btns">
+                <button type="button" class="btn-mini" data-load-profile="${esc(p.id)}">载入</button>
+                <button type="button" class="btn-secondary" data-del-profile="${esc(p.id)}">删</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}`
+    : '';
+
+  const webHtml = webProfiles.length > 0
+    ? `<div class="profile-section-title">Web / 多端同步库 (${webProfiles.length})</div>${webProfiles
+        .map(p => {
+          const b = p.birthInfo;
+          const isAct = p.id === activeId;
+          return `
+            <div class="profile-item ${isAct ? 'active' : ''}">
+              <div>
+                <div><strong>${esc(p.name)}</strong> <span class="badge-web">Web库</span> ${isAct ? '<span class="badge-mini">当前</span>' : ''}</div>
+                <div class="profile-meta">${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子)' : ''} · ${b.gender === 'male' ? '男' : '女'}</div>
+              </div>
+              <div class="profile-btns">
+                <button type="button" class="btn-mini" data-load-web-profile="${esc(p.id)}">载入</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}`
+    : '';
+
+  container.innerHTML = `${localHtml}${webHtml}`;
 }
 
 function renderBoard(payload: ChartPayload) {
@@ -397,20 +483,29 @@ function renderBoard(payload: ChartPayload) {
     const shas = p.stars.filter(s => s.type === 'sha');
     const minors = p.stars.filter(s => s.type === 'minor');
 
-    const majorsHtml = majors.length === 0
-      ? '<span class="empty-tag">空宫</span>'
-      : majors.map(s => {
-          const ov = overlayMap[s.name];
-          const bTier = s.brightness === 'bright' ? 'tier-bright' : s.brightness === 'dim' ? 'tier-dim' : 'tier-norm';
-          return `
-            <div class="star-row">
-              <button type="button" class="major-btn ${s.brightness ?? 'normal'}" data-star="${esc(s.name)}" data-branch="${branch}">${esc(s.name)}</button>
-              ${s.brightnessRaw ? `<span class="bright-tag ${bTier}">${esc(s.brightnessRaw)}</span>` : ''}
-              ${s.siHua ? `<button type="button" class="sihua-badge ${SIHUA_CLASS[s.siHua] ?? ''}" data-sihua="${esc(s.siHua)}" data-star="${esc(s.name)}" data-branch="${branch}">${esc(s.siHua)}</button>` : ''}
-              ${ov ? `<button type="button" class="sihua-badge overlay ${SIHUA_CLASS[ov] ?? ''}" data-sihua="${esc(ov)}" data-star="${esc(s.name)}" data-branch="${branch}" data-overlay="${esc(overlayLabel ?? '')}">${esc(overlayLabel ?? '')}${esc(ov)}</button>` : ''}
-            </div>
-          `;
-        }).join('');
+    let majorsHtml: string;
+    if (majors.length === 0) {
+      const oppPalace = palaceMap.get((branch + 6) % 12);
+      const oppMajors = oppPalace ? oppPalace.stars.filter(s => s.type === 'major') : [];
+      majorsHtml = `<span class="empty-tag">空宫</span>${
+        oppMajors.length > 0
+          ? `<span class="borrowed-hint">借·${oppMajors.map(s => esc(s.name)).join(' ')}</span>`
+          : ''
+      }`;
+    } else {
+      majorsHtml = majors.map(s => {
+        const ov = overlayMap[s.name];
+        const bTier = s.brightness === 'bright' ? 'tier-bright' : s.brightness === 'dim' ? 'tier-dim' : 'tier-norm';
+        return `
+          <div class="star-row">
+            <button type="button" class="major-btn ${s.brightness ?? 'normal'}" data-star="${esc(s.name)}" data-branch="${branch}">${esc(s.name)}</button>
+            ${s.brightnessRaw ? `<span class="bright-tag ${bTier}">${esc(s.brightnessRaw)}</span>` : ''}
+            ${s.siHua ? `<button type="button" class="sihua-badge ${SIHUA_CLASS[s.siHua] ?? ''}" data-sihua="${esc(s.siHua)}" data-star="${esc(s.name)}" data-branch="${branch}">${esc(s.siHua)}</button>` : ''}
+            ${ov ? `<button type="button" class="sihua-badge overlay ${SIHUA_CLASS[ov] ?? ''}" data-sihua="${esc(ov)}" data-star="${esc(s.name)}" data-branch="${branch}" data-overlay="${esc(overlayLabel ?? '')}">${esc(overlayLabel ?? '')}${esc(ov)}</button>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
 
     const luckiesHtml = luckies.length > 0
       ? `<div class="stars-aux">${luckies.map(s => {
@@ -575,7 +670,7 @@ function renderDiagnosis(payload: ChartPayload) {
       .map(d => {
         const vCls = d.verdict === '起势大攻' ? 'verdict-good' : d.verdict === '高危严防' ? 'verdict-warn' : 'verdict-mid';
         return `
-          <div class="dx-row ${d.isCurrent ? 'is-cur' : ''}">
+          <div class="dx-row clickable ${d.isCurrent ? 'is-cur' : ''}" data-dx-branch="${d.palaceBranch}" title="点击连线此大限三方四正并查看详情">
             <span><strong>${d.startAge}–${d.endAge}岁</strong> · ${esc(d.ganzhi)}${esc(d.palaceName)}${d.isCurrent ? ' (当前)' : ''}</span>
             <span class="${vCls}">${esc(d.verdict)} · ${d.score}分</span>
           </div>
@@ -602,17 +697,78 @@ function renderDiagnosis(payload: ChartPayload) {
   }
 }
 
-async function syncHostFocus(focus: FocusItem) {
-  state.focus = focus;
+function formatActiveBirthSummary(): string {
+  const payload = state.payload;
+  if (!payload) return '';
+  const b = payload.chart.birthInfo;
+  const genderLabel = b.gender === 'male' ? '男' : '女';
+  return `${b.name || '命主'} · 公历 ${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')} ${BRANCHES[b.hour]}时${b.isLateZi ? '(晚子时)' : ''} ${genderLabel}（${payload.chart.wuxingJuName}）`;
+}
+
+async function syncFullModelContext(focus?: FocusItem, extraContext?: string) {
+  if (focus) state.focus = focus;
+  const payload = state.payload;
+  if (!payload || !state.connected) return;
   const caps = app.getHostCapabilities();
-  if (caps?.updateModelContext) {
+  if (!caps?.updateModelContext) return;
+
+  const blocks = [
+    `【当前侧边栏活跃命盘 · 完整确定性档案】\n${payload.fullChartContext}`,
+    payload.sancaiSummary ? `【当前命盘三才「人·地」档案】\n${payload.sancaiSummary}` : '',
+    focus ? `【当前界面焦点】${focus.contextText}` : '',
+    extraContext ? `【附加合参上下文】\n${extraContext}` : '',
+  ].filter(Boolean);
+
+  try {
+    await app.updateModelContext({
+      content: [{ type: 'text', text: blocks.join('\n\n') }],
+    });
+  } catch {
+    // Ignore host rejection on surfaces without context support
+  }
+}
+
+async function dispatchAiPrompt(
+  promptBody: string,
+  opts?: { extreme?: boolean; extraContext?: string; focusOverride?: FocusItem },
+) {
+  if (!state.payload) return;
+  await syncFullModelContext(opts?.focusOverride ?? state.focus ?? undefined, opts?.extraContext);
+
+  const birthTag = `【当前侧边栏活跃命盘】${formatActiveBirthSummary()}\n`;
+  const extremeHeader = opts?.extreme
+    ? '【极限宗师会诊模式】请严格按 `.agents/skills/ziwei-master/SKILL.md` 的极限宗师会诊流执行：调用 `ziwei_build_dossier` 拉齐全量底稿与多年时间轴 → 并行派出 3 路 `research` 子智能体（格局星系与骨子 / 三层叠化与大限流年 / 原典真源与三才破局）→ 主脑统合拍板 → 先过 `ziwei_audit_draft` 0-token 审计，再派 1 路独立红队子智能体挑刺复核后输出最终精批。\n\n'
+    : '';
+  const finalPrompt = `${birthTag}${extremeHeader}${promptBody}`;
+
+  const caps = app.getHostCapabilities();
+  if (caps?.message) {
     try {
-      await app.updateModelContext({
-        content: [{ type: 'text', text: focus.contextText }],
+      const res = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: finalPrompt }],
       });
+      if (!res.isError) {
+        showToast(opts?.extreme ? '已发起极限宗师会诊' : '已发送至当前对话');
+        return;
+      }
     } catch {
-      // Ignore host rejection on surfaces without context support
+      // Fall through to clipboard fallback
     }
+  }
+
+  try {
+    await navigator.clipboard.writeText(finalPrompt);
+    showToast('当前视图无对话线程，已复制完整提示词到剪贴板');
+  } catch {
+    const box = document.createElement('textarea');
+    box.value = finalPrompt;
+    box.readOnly = true;
+    box.style.cssText = 'width:100%;min-height:80px;margin-top:8px;padding:8px;font-size:12.5px;';
+    $('inspector-card').classList.remove('hidden');
+    $('inspector-body').prepend(box);
+    box.select();
+    showToast('请复制上方提示词粘贴至对话窗口');
   }
 }
 
@@ -660,7 +816,7 @@ async function handlePalaceClick(branch: number) {
     focus,
     `<div class="insp-block">正在加载「${esc(palace.name)}」三方四正、星系专条与原子规则…</div>`,
   );
-  await syncHostFocus(focus);
+  await syncFullModelContext(focus);
 
   try {
     const res = await app.callServerTool({
@@ -759,7 +915,7 @@ async function handleStarOrSiHuaClick(starName: string, branch: number, siHua?: 
     : `<li>当前聚焦：${esc(label)} 坐守 ${esc(palace.name)}[${esc(ganzhi)}]</li>`;
 
   showInspector(focus, `<div class="insp-block"><div class="insp-block-title">星曜聚焦</div><ul class="insp-list">${sysHtml}</ul></div>`);
-  await syncHostFocus(focus);
+  await syncFullModelContext(focus);
 }
 
 async function handlePatternClick(idx: number) {
@@ -777,7 +933,7 @@ async function handlePatternClick(idx: number) {
     focus,
     `<div class="insp-block"><div class="insp-block-title">格局判据与出处</div><div>${esc(pat.description)}</div>${pat.source ? `<div style="margin-top:4px;color:var(--tx-3)">出处：${esc(pat.source)}</div>` : ''}</div>`,
   );
-  await syncHostFocus(focus);
+  await syncFullModelContext(focus);
 }
 
 async function callServerAction(args: Record<string, unknown>) {
@@ -797,7 +953,7 @@ async function callServerAction(args: Record<string, unknown>) {
   return res;
 }
 
-function readBirthForm(): BirthInfo {
+function readBirthForm(): BirthInfo & { calendarType: 'solar' | 'lunar'; isLeapMonth: boolean } {
   const year = Number((document.getElementById('inp-year') as HTMLInputElement).value);
   const month = Number((document.getElementById('inp-month') as HTMLInputElement).value);
   const day = Number((document.getElementById('inp-day') as HTMLInputElement).value);
@@ -805,7 +961,9 @@ function readBirthForm(): BirthInfo {
   const gender = (document.getElementById('inp-gender') as HTMLSelectElement).value as 'male' | 'female';
   const isLateZi = (document.getElementById('inp-latezi') as HTMLInputElement).checked;
   const name = (document.getElementById('inp-name') as HTMLInputElement).value.trim();
-  return { year, month, day, hour, gender, isLateZi, ...(name ? { name } : {}) };
+  const calendarType = (document.getElementById('inp-calendar') as HTMLSelectElement).value as 'solar' | 'lunar';
+  const isLeapMonth = (document.getElementById('inp-leap') as HTMLInputElement).checked;
+  return { year, month, day, hour, gender, isLateZi, calendarType, isLeapMonth, ...(name ? { name } : {}) };
 }
 
 function readViewState(overrideView?: TimeView) {
@@ -833,8 +991,9 @@ function wireDomEvents() {
     $('sample-banner').classList.toggle('hidden', !isDefault || formOpen);
   };
 
+  const ALL_DRAWERS = ['drawer-form', 'drawer-infer', 'drawer-sancai', 'drawer-synastry', 'drawer-profiles'];
   const toggleDrawer = (id: string) => {
-    ['drawer-form', 'drawer-infer', 'drawer-profiles'].forEach(d => {
+    ALL_DRAWERS.forEach(d => {
       if (d !== id) $(d).classList.add('hidden');
     });
     $(id).classList.toggle('hidden');
@@ -855,10 +1014,58 @@ function wireDomEvents() {
     }
   });
 
+  $('btn-toggle-theme').addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    const nextTheme: 'light' | 'dark' = isDark ? 'light' : 'dark';
+    state.themeOverride = nextTheme;
+    applyDocumentTheme(nextTheme);
+    $('btn-toggle-theme').textContent = nextTheme === 'dark' ? '主题 · 暗金' : '主题 · 宣纸';
+  });
+
+  $('btn-copy-chart').addEventListener('click', async () => {
+    if (!state.payload) return;
+    const txt = [
+      state.payload.fullChartContext,
+      state.payload.sancaiSummary ? `\n---\n${state.payload.sancaiSummary}` : '',
+    ].filter(Boolean).join('\n');
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast('已复制完整十二宫与宗师底稿');
+    } catch {
+      const box = document.createElement('textarea');
+      box.value = txt;
+      box.readOnly = true;
+      box.style.cssText = 'width:100%;min-height:110px;margin-top:8px;padding:8px;font-size:12px;';
+      $('inspector-card').classList.remove('hidden');
+      $('inspector-title').textContent = '完整命盘底稿复制';
+      $('inspector-sub').textContent = '请全选复制下方全部文本';
+      $('inspector-body').replaceChildren(box);
+      box.select();
+    }
+  });
+
+  $('inp-calendar').addEventListener('change', () => {
+    const isLunar = ($('inp-calendar') as HTMLSelectElement).value === 'lunar';
+    $('lbl-year').textContent = isLunar ? '农历年' : '公历年';
+    $('lbl-month').textContent = isLunar ? '农历月' : '公历月';
+    $('lbl-day').textContent = isLunar ? '农历日' : '公历日';
+    $('wrap-leap-month').classList.toggle('hidden', !isLunar);
+  });
+
   $('btn-toggle-form').addEventListener('click', () => toggleDrawer('drawer-form'));
   $('btn-open-form-inline').addEventListener('click', () => toggleDrawer('drawer-form'));
   $('btn-toggle-infer').addEventListener('click', () => toggleDrawer('drawer-infer'));
+  $('btn-toggle-sancai').addEventListener('click', () => toggleDrawer('drawer-sancai'));
+  $('btn-toggle-synastry').addEventListener('click', () => toggleDrawer('drawer-synastry'));
   $('btn-toggle-profiles').addEventListener('click', () => toggleDrawer('drawer-profiles'));
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      ALL_DRAWERS.forEach(d => $(d).classList.add('hidden'));
+      $('inspector-card').classList.add('hidden');
+      syncBannerForDrawer();
+    }
+  });
 
   document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -898,12 +1105,17 @@ function wireDomEvents() {
   $('profiles-list').addEventListener('click', async e => {
     const target = e.target as HTMLElement;
     const loadId = target.closest<HTMLElement>('[data-load-profile]')?.dataset.loadProfile;
+    const loadWebId = target.closest<HTMLElement>('[data-load-web-profile]')?.dataset.loadWebProfile;
     const delId = target.closest<HTMLElement>('[data-del-profile]')?.dataset.delProfile;
     try {
       if (loadId) {
         await callServerAction({ action: 'loadProfile', profileId: loadId, viewState: readViewState() });
         $('drawer-profiles').classList.add('hidden');
         showToast('已载入存档命盘');
+      } else if (loadWebId) {
+        await callServerAction({ action: 'loadWebProfile', profileId: loadWebId, viewState: readViewState() });
+        $('drawer-profiles').classList.add('hidden');
+        showToast('已从 Web 档案库载入命盘');
       } else if (delId) {
         await callServerAction({ action: 'deleteProfile', profileId: delId, viewState: readViewState() });
         showToast('已删除档案');
@@ -911,6 +1123,116 @@ function wireDomEvents() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
+  });
+
+  const readSancaiForm = () => ({
+    human: {
+      hairWhorl: ($('sc-hair') as HTMLSelectElement).value || undefined,
+      maritalStatus: ($('sc-marital') as HTMLSelectElement).value || undefined,
+      occupation: ($('sc-occupation') as HTMLInputElement).value.trim() || undefined,
+    },
+    geo: {
+      currentCity: ($('sc-city') as HTMLInputElement).value.trim() || undefined,
+      doorDir: ($('sc-door') as HTMLSelectElement).value || undefined,
+      kitchenDir: ($('sc-kitchen') as HTMLSelectElement).value || undefined,
+      toiletDir: ($('sc-toilet') as HTMLSelectElement).value || undefined,
+    },
+    notes: ($('sc-notes') as HTMLInputElement).value.trim() || undefined,
+  });
+
+  $('btn-save-sancai').addEventListener('click', async () => {
+    if (!state.payload) return;
+    try {
+      await callServerAction({
+        action: 'saveSancai',
+        birth: state.payload.chart.birthInfo,
+        viewState: readViewState(),
+        sancai: readSancaiForm(),
+      });
+      showToast('已保存三才人·地档案并同步 AI 上下文');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  $('btn-ask-sancai').addEventListener('click', async () => {
+    if (!state.payload) return;
+    await callServerAction({
+      action: 'saveSancai',
+      birth: state.payload.chart.birthInfo,
+      viewState: readViewState(),
+      sancai: readSancaiForm(),
+    });
+    await dispatchAiPrompt(
+      '请结合我的【天人地三才档案】（命盘 + 现居城市/阳宅坐向厨厕 + 发旋婚恋与现实经历），先核定出生时辰与前事是否完全吻合，再依《天机道》《地脉道》给出人事调整与阳宅方位避坑破局指南。',
+    );
+  });
+
+  $('syn-preset').addEventListener('change', () => {
+    const id = ($('syn-preset') as HTMLSelectElement).value;
+    if (!id || !state.payload) return;
+    const all = [...state.payload.savedProfiles, ...(state.payload.webProfiles ?? [])];
+    const picked = all.find(p => p.id === id);
+    if (!picked) return;
+    const b = picked.birthInfo;
+    ($('syn-name') as HTMLInputElement).value = picked.name;
+    ($('syn-gender') as HTMLSelectElement).value = b.gender;
+    ($('syn-year') as HTMLInputElement).value = String(b.year);
+    ($('syn-month') as HTMLInputElement).value = String(b.month);
+    ($('syn-day') as HTMLInputElement).value = String(b.day);
+    ($('syn-hour') as HTMLSelectElement).value = String(b.hour);
+  });
+
+  $('btn-run-synastry').addEventListener('click', async () => {
+    if (!state.payload) return;
+    const out = $('synastry-results');
+    out.innerHTML = '<div class="profile-meta">正在计算双盘轴线互扣、双煞共振与同步流年…</div>';
+    try {
+      const partnerBirth = {
+        name: ($('syn-name') as HTMLInputElement).value.trim() || '合盘对象',
+        gender: ($('syn-gender') as HTMLSelectElement).value as 'male' | 'female',
+        year: Number(($('syn-year') as HTMLInputElement).value),
+        month: Number(($('syn-month') as HTMLInputElement).value),
+        day: Number(($('syn-day') as HTMLInputElement).value),
+        hour: Number(($('syn-hour') as HTMLSelectElement).value),
+      };
+      const relation = ($('syn-relation') as HTMLSelectElement).value;
+      const res = await app.callServerTool({
+        name: 'ziwei_chart_action',
+        arguments: {
+          action: 'synastry',
+          birth: state.payload.chart.birthInfo,
+          partnerBirth,
+          relation,
+          targetYear: state.payload.viewState.liunianYear,
+        },
+      });
+      const sc = res.structuredContent as { synastry?: SynastryPreview } | undefined;
+      if (!sc?.synastry) throw new Error('未返回合参结果');
+      state.lastSynastry = sc.synastry;
+      out.innerHTML = `<div class="insp-block"><div class="insp-block-title">确定性双盘合参摘要</div><pre style="white-space:pre-wrap;margin:0;font:inherit;">${esc(sc.synastry.diagnosisText)}</pre></div>`;
+      $('btn-ask-synastry').classList.remove('hidden');
+      $('btn-extreme-synastry').classList.remove('hidden');
+      await syncFullModelContext(undefined, `【双盘合参底稿】\n${sc.synastry.diagnosisText}`);
+    } catch (err) {
+      out.innerHTML = `<div class="profile-meta">合参失败：${esc(err instanceof Error ? err.message : String(err))}</div>`;
+    }
+  });
+
+  $('btn-ask-synastry').addEventListener('click', async () => {
+    if (!state.lastSynastry) return;
+    await dispatchAiPrompt(
+      '请根据已同步的【双盘合参确定性底稿】，直接拍板两人属于宿缘同频、互补磨合还是双刚硬碰局，拆解谁消耗谁、哪一年最易起冲突，以及可执行的相处防线。',
+      { extraContext: `【双盘合参底稿】\n${state.lastSynastry.diagnosisText}` },
+    );
+  });
+
+  $('btn-extreme-synastry').addEventListener('click', async () => {
+    if (!state.lastSynastry) return;
+    await dispatchAiPrompt(
+      '请对以上【双盘合参】开展全盘联动精批：深挖双方夫妻/财官/福德宫互动、紧接大限同步高压期及近四年流年具体风波与化解策略。',
+      { extreme: true, extraContext: `【双盘合参底稿】\n${state.lastSynastry.diagnosisText}` },
+    );
   });
 
   $('btn-run-infer').addEventListener('click', async () => {
@@ -1024,55 +1346,60 @@ function wireDomEvents() {
     });
   });
 
+  $('diagnosis-body').addEventListener('click', async e => {
+    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-dx-branch]');
+    if (!row || state.activeDiagTab !== 'daxian') return;
+    const branch = Number(row.dataset.dxBranch);
+    if (Number.isFinite(branch)) {
+      await handlePalaceClick(branch);
+      $('palace-grid').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+
+  $('btn-quick-overview').addEventListener('click', async () => {
+    await dispatchAiPrompt(
+      '请依《天纪·天机道》并严格按 AGENTS.md 7 段铁口直断结构（一句话结论 / 核心判断 / 命盘依据与逐层拆解 / 大限与流年节奏 / 避坑雷区 / 破局行动 / 校准与追问），为当前全盘做完整总览定性：先用前事体质校准，再明确事业与财运路线排序（首选 > 次选 > 绝对排除）及紧接下一大限风险。',
+    );
+  });
+
+  $('btn-extreme-council').addEventListener('click', async () => {
+    await dispatchAiPrompt(
+      '请为当前命盘做「全盘宗师极限精批」：深挖命身三方、借星夹宫、三层四化叠宫、12大限攻守全周期与紧接下一大限生死红线，调全本地原典出处核验并过红队双门禁审计，给出前事校准、三大路线排序（首选 > 次选 > 绝对排除）与硬核止损行动。',
+      { extreme: true },
+    );
+  });
+
+  $('ai-topic-chips').addEventListener('click', async e => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-topic]');
+    if (!btn) return;
+    const topic = btn.dataset.topic ?? '';
+    await dispatchAiPrompt(
+      `请依《天纪·天机道》专项铁口直断本命盘的【${topic}】：直接拍板路线排序、起落年份与大限、具体踩坑场景及可执行防线（禁用任何空洞套话）。`,
+    );
+  });
+
   $('btn-close-inspector').addEventListener('click', () => {
     $('inspector-card').classList.add('hidden');
   });
 
   $('btn-ask-ai').addEventListener('click', async () => {
     if (!state.focus) return;
-    const caps = app.getHostCapabilities();
-    if (caps?.updateModelContext) {
-      try {
-        await app.updateModelContext({
-          content: [{ type: 'text', text: state.focus.contextText }],
-        });
-      } catch {
-        // Ignore if unsupported
-      }
-    }
-    if (caps?.message) {
-      try {
-        const res = await app.sendMessage({
-          role: 'user',
-          content: [{ type: 'text', text: state.focus.askPrompt }],
-        });
-        if (!res.isError) {
-          showToast('已发送至当前对话');
-          return;
-        }
-      } catch {
-        // Fall through to clipboard fallback
-      }
-    }
+    await dispatchAiPrompt(state.focus.askPrompt);
+  });
 
-    try {
-      await navigator.clipboard.writeText(state.focus.askPrompt);
-      showToast('当前视图无对话线程，已复制精批提示词到剪贴板');
-    } catch {
-      const box = document.createElement('textarea');
-      box.value = state.focus.askPrompt;
-      box.readOnly = true;
-      box.style.cssText = 'width:100%;min-height:64px;margin-top:6px;padding:6px;font-size:11px;';
-      $('inspector-body').prepend(box);
-      box.select();
-      showToast('请复制上方精批提示词到对话窗口');
-    }
+  $('btn-ask-extreme').addEventListener('click', async () => {
+    if (!state.focus) return;
+    await dispatchAiPrompt(state.focus.askPrompt, { extreme: true });
   });
 }
 
 function applyHostThemeAndStyles(ctx: McpUiHostContext | undefined) {
   if (!ctx) return;
-  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (!state.themeOverride && ctx.theme) {
+    applyDocumentTheme(ctx.theme);
+    const btn = document.getElementById('btn-toggle-theme');
+    if (btn) btn.textContent = ctx.theme === 'dark' ? '主题 · 暗金' : '主题 · 宣纸';
+  }
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
@@ -1105,7 +1432,11 @@ async function bootstrap() {
   };
 
   await app.connect();
+  state.connected = true;
   applyHostThemeAndStyles(app.getHostContext());
+  if (state.payload) {
+    void syncFullModelContext(state.focus ?? undefined);
+  }
 }
 
 bootstrap().catch(err => {

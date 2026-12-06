@@ -174,6 +174,8 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
       'ziwei_synastry',
       'ziwei_search_library',
       'ziwei_audit_draft',
+      'ziwei_sancai',
+      'ziwei_build_dossier',
     ]) {
       assert.ok(toolNames.includes(expected), `missing tool ${expected}`);
     }
@@ -228,8 +230,10 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
     assert.notEqual(emptyCall.result?.isError, true);
     const emptySc = emptyCall.result?.structuredContent as Record<string, unknown>;
     assert.equal(emptySc.isDefaultSample, true);
+    assert.equal(typeof emptySc.fullChartContext, 'string');
+    assert.match(String(emptySc.fullChartContext), /【十二宫完整星曜档案】/);
     const emptyScBytes = Buffer.byteLength(JSON.stringify(emptySc), 'utf8');
-    assert.ok(emptyScBytes < 200 * 1024, `structuredContent (${emptyScBytes} B) must be < 200 KB`);
+    assert.ok(emptyScBytes < 250 * 1024, `structuredContent (${emptyScBytes} B) must be < 250 KB`);
     const emptyText = ((emptyCall.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ?? '';
     assert.match(emptyText, /【命主基本信息】/);
 
@@ -344,7 +348,7 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
     assert.ok(searchSc.atomicRules.length > 0);
     assert.ok(searchSc.knowledgeCitations.length > 0);
 
-    // 10. ziwei_audit_draft
+    // 10. ziwei_audit_draft (both explicit birth and omitted birth resolved via activeSession)
     const badAudit = await client.request('tools/call', {
       name: 'ziwei_audit_draft',
       arguments: {
@@ -363,6 +367,103 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
     };
     assert.equal(badSc.passed, false);
     assert.ok(badSc.errors.some(e => e.gate === 'barnum_blacklist'));
+
+    // 11. compute with lunar calendarType + activeSession persistence across ziwei_open_chart {}
+    const lunarCompute = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: {
+        action: 'compute',
+        birth: {
+          year: 1990,
+          month: 4,
+          day: 21,
+          hour: 6,
+          gender: 'male',
+          name: '农历活跃盘',
+          calendarType: 'lunar',
+          isLeapMonth: false,
+        },
+      },
+    });
+    assert.notEqual(lunarCompute.result?.isError, true);
+    const lunarSc = lunarCompute.result?.structuredContent as {
+      chart: { birthInfo: { year: number; month: number; day: number; name?: string } };
+      fullChartContext: string;
+    };
+    assert.equal(lunarSc.chart.birthInfo.year, 1990);
+    assert.equal(lunarSc.chart.birthInfo.month, 5);
+    assert.equal(lunarSc.chart.birthInfo.day, 15);
+    assert.match(lunarSc.fullChartContext, /【十二宫完整星曜档案】/);
+
+    const activeReopened = await client.request('tools/call', {
+      name: 'ziwei_open_chart',
+      arguments: {},
+    });
+    const activeSc = activeReopened.result?.structuredContent as {
+      chart: { birthInfo: { year: number; month: number; day: number; name?: string } };
+      isDefaultSample: boolean;
+    };
+    assert.equal(activeSc.isDefaultSample, false);
+    assert.equal(activeSc.chart.birthInfo.year, 1990);
+    assert.equal(activeSc.chart.birthInfo.month, 5);
+    assert.equal(activeSc.chart.birthInfo.day, 15);
+    assert.equal(activeSc.chart.birthInfo.name, '农历活跃盘');
+
+    // 12. saveSancai + synastry action + ziwei_sancai + ziwei_build_dossier + activeSession audit
+    const saveScRes = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: {
+        action: 'saveSancai',
+        sancai: {
+          human: { hairWhorl: 'center_left', occupation: '程序员' },
+          geo: { currentCity: '杭州', doorDir: 'S', kitchenDir: 'E' },
+          notes: '父亲开农机具，近两年考虑事业转型',
+        },
+      },
+    });
+    assert.notEqual(saveScRes.result?.isError, true);
+    const saveScBody = saveScRes.result?.structuredContent as { sancaiSummary?: string };
+    assert.ok((saveScBody.sancaiSummary ?? '').length > 20);
+
+    const synActionRes = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: {
+        action: 'synastry',
+        partnerBirth: { year: 1992, month: 8, day: 20, hour: 8, gender: 'female', name: '合盘测试' },
+        relation: 'love',
+      },
+    });
+    assert.notEqual(synActionRes.result?.isError, true);
+    const synActionSc = synActionRes.result?.structuredContent as { synastry?: { diagnosisText: string } };
+    assert.match(synActionSc.synastry?.diagnosisText ?? '', /双盘合参确定性诊断底稿/);
+
+    const sancaiToolRes = await client.request('tools/call', {
+      name: 'ziwei_sancai',
+      arguments: { query: '阳宅厨房' },
+    });
+    assert.notEqual(sancaiToolRes.result?.isError, true);
+    const sancaiToolSc = sancaiToolRes.result?.structuredContent as { resolvedFrom: string };
+    assert.equal(sancaiToolSc.resolvedFrom, 'activeSession');
+
+    const dossierRes = await client.request('tools/call', {
+      name: 'ziwei_build_dossier',
+      arguments: { query: '事业官禄 转型', userFacts: '2022换工作' },
+    });
+    assert.notEqual(dossierRes.result?.isError, true);
+    const dossierText = ((dossierRes.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ?? '';
+    assert.match(dossierText, /【多流年时间轴与历史事件确定性回溯】/);
+    assert.match(dossierText, /【三才人·地确定性档案】/);
+
+    const activeAuditRes = await client.request('tools/call', {
+      name: 'ziwei_audit_draft',
+      arguments: {
+        draftText: '天梁陷坐命亥宫，财帛日月同宫有禄科照会但见火星，事业首选专业幕僚。',
+      },
+    });
+    assert.notEqual(activeAuditRes.result?.isError, true);
+    const activeAuditSc = activeAuditRes.result?.structuredContent as { resolvedFrom: string; passed: boolean };
+    assert.equal(activeAuditSc.resolvedFrom, 'activeSession');
+    assert.equal(activeAuditSc.passed, true);
   } finally {
     await client.close();
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
@@ -405,6 +506,8 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
       '--data_dir=${PLUGIN_DATA}',
     ]);
     assert.equal(srvCfg.tools.ziwei_open_chart.eager, true);
+    assert.equal(srvCfg.tools.ziwei_sancai.eager, true);
+    assert.equal(srvCfg.tools.ziwei_build_dossier.eager, true);
 
     const binPath = path.join(tmpPluginDir, 'bin', 'ziwei-mcp-server');
     const stat = fs.statSync(binPath);

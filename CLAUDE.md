@@ -28,10 +28,10 @@ npm run ziwei -- render-html --birth 1990-05-15 --hour 6 --gender male --out /tm
 
 ## MCP Studio 与交互式命盘 App (`mcp-app/`)
 
-- **Stdio MCP Server**：`mcp-app/server.ts`（构建产物 `mcp-app/dist/server.mjs`）提供：
-  - UI 工具：`ziwei_open_chart`（注册 `ui://ziwei/chart.html` 与 `aux_pane` / `global` 入口，支持 `{}` 空参启动）
-  - 面板内部动作：`ziwei_chart_action`（`visibility: ["app"]`，处理重算、档案持久化、宫位探查、定生时）
-  - 模型可调工具：`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_search_library`、`ziwei_audit_draft`
+- **Stdio MCP Server**：`mcp-app/server.ts`（构建产物 `mcp-app/dist/server.mjs`）提供 8 个工具：
+  - UI 工具：`ziwei_open_chart`（注册 `ui://ziwei/chart.html` 与 `aux_pane` / `global` 入口，支持公历/农历及 `{}` 空参自动恢复侧边栏活跃会话）
+  - 面板内部动作：`ziwei_chart_action`（`visibility: ["app"]`，处理重算、本地与 Web 同步库导入、三才保存、双盘合参、宫位探查、定生时）
+  - 模型可调工具：`ziwei_sancai`、`ziwei_build_dossier`、`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_search_library`、`ziwei_audit_draft`
 - **交互式前端**：`mcp-app/ui/index.html`、`mcp-app/ui/chart-app.css`、`mcp-app/ui/chart-app.ts`（零外部依赖，CSP `default-src 'none'` 兼容，单文件构建至 `mcp-app/dist/chart.html` `< 500 KB`）。
 - **构建与插件安装**：
   - `npm run build:mcp-app`（执行 `node mcp-app/build.mjs`）

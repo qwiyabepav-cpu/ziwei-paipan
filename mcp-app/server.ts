@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Lunar } from 'lunar-javascript';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -30,6 +31,7 @@ import { BRANCHES, STEMS } from '../lib/ziwei/constants';
 import { buildChartContext, type ChartViewMode } from '../lib/ziwei/context';
 import {
   analyzeChartDeep,
+  buildMultiYearTransitTimeline,
   formatMasterDiagnosis,
 } from '../lib/ziwei/inference-engine';
 import {
@@ -39,7 +41,19 @@ import {
 } from '../lib/ziwei/knowledge';
 import { detectPatterns } from '../lib/ziwei/patterns';
 import { auditReadingDraft } from '../lib/ziwei/redteam-audit';
-import type { HairWhorlType } from '../lib/ziwei/sancai';
+import {
+  analyzeSancai,
+  buildSancaiContext,
+  type GeoProfile,
+  type HairWhorlType,
+  type HumanProfile,
+  type SancaiInput,
+} from '../lib/ziwei/sancai';
+import {
+  formatSancaiKnowledgeForPrompt,
+  retrieveSancaiKnowledge,
+} from '../lib/ziwei/sancai-knowledge';
+import { formToBirthInfo } from '../lib/ziwei/share';
 import {
   analyzeSynastry,
   formatSynastryDiagnosis,
@@ -80,10 +94,28 @@ export interface SavedProfile {
   name: string;
   birthInfo: BirthInfo;
   updatedAt: string;
+  source?: 'local' | 'web';
+  sancai?: SancaiInput & { notes?: string };
+}
+
+export interface ActiveSessionState {
+  birthInfo: BirthInfo;
+  viewState: ViewState;
+  activeProfileId?: string;
+  updatedAt: string;
+}
+
+export interface SancaiRecordLocal {
+  human?: HumanProfile;
+  geo?: GeoProfile;
+  notes?: string;
+  updatedAt: string;
 }
 
 interface ProfilesStore {
   lastProfileId?: string;
+  activeSession?: ActiveSessionState;
+  sancaiByChartKey?: Record<string, SancaiRecordLocal>;
   profiles: SavedProfile[];
 }
 
@@ -153,7 +185,7 @@ function getProfilesFilePath(dataDir: string): string {
 function readProfilesStore(dataDir: string): ProfilesStore {
   const filePath = getProfilesFilePath(dataDir);
   if (!fs.existsSync(filePath)) {
-    return { profiles: [] };
+    return { profiles: [], sancaiByChartKey: {} };
   }
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -164,12 +196,24 @@ function readProfilesStore(dataDir: string): ProfilesStore {
             Boolean(p && typeof p.id === 'string' && p.birthInfo && typeof p.birthInfo.year === 'number'),
         )
       : [];
+    const activeSession =
+      parsed.activeSession &&
+      parsed.activeSession.birthInfo &&
+      typeof parsed.activeSession.birthInfo.year === 'number'
+        ? parsed.activeSession
+        : undefined;
+    const sancaiByChartKey =
+      parsed.sancaiByChartKey && typeof parsed.sancaiByChartKey === 'object'
+        ? parsed.sancaiByChartKey
+        : {};
     return {
       lastProfileId: typeof parsed.lastProfileId === 'string' ? parsed.lastProfileId : undefined,
+      activeSession,
+      sancaiByChartKey,
       profiles,
     };
   } catch {
-    return { profiles: [] };
+    return { profiles: [], sancaiByChartKey: {} };
   }
 }
 
@@ -178,10 +222,150 @@ function writeProfilesStore(dataDir: string, store: ProfilesStore): void {
   fs.writeFileSync(getProfilesFilePath(dataDir), JSON.stringify(store, null, 2), 'utf8');
 }
 
+function makeChartKey(birth: BirthInfo): string {
+  return `${birth.year}-${birth.month}-${birth.day}-${birth.hour}-${birth.isLateZi ? 1 : 0}-${birth.gender}`;
+}
+
 function makeProfileId(birth: BirthInfo, name: string): string {
   const slug = `${birth.year}-${birth.month}-${birth.day}-${birth.hour}-${birth.isLateZi ? 'lz' : 'ez'}-${birth.gender}`;
   const cleanName = name.replace(/[^\p{L}\p{N}_-]+/gu, '').slice(0, 16);
   return cleanName ? `${slug}-${cleanName}` : slug;
+}
+
+function convertCalendarBirthInput(input: {
+  year?: number;
+  month?: number;
+  day?: number;
+  hour?: number;
+  isLateZi?: boolean;
+  gender?: 'male' | 'female';
+  name?: string;
+  calendarType?: 'solar' | 'lunar';
+  isLeapMonth?: boolean;
+}): BirthInfo {
+  if (input.calendarType === 'lunar' && typeof input.year === 'number' && typeof input.month === 'number' && typeof input.day === 'number') {
+    const lm = input.isLeapMonth ? -Math.abs(Math.trunc(input.month)) : Math.trunc(input.month);
+    const solar = Lunar.fromYmd(Math.trunc(input.year), lm, Math.trunc(input.day)).getSolar();
+    return normalizeBirthInfo(
+      {
+        year: solar.getYear(),
+        month: solar.getMonth(),
+        day: solar.getDay(),
+        hour: input.hour,
+        isLateZi: input.isLateZi,
+        gender: input.gender,
+        name: input.name,
+      },
+      {
+        ...DEFAULT_SHOWCASE_BIRTH,
+        name: input.name?.trim() || '命盘',
+      },
+    );
+  }
+  return normalizeBirthInfo(input, {
+    ...DEFAULT_SHOWCASE_BIRTH,
+    name: input.name?.trim() || '命盘',
+  });
+}
+
+function resolveActiveContextState(
+  store: ProfilesStore,
+  explicit?: {
+    year?: number;
+    month?: number;
+    day?: number;
+    hour?: number;
+    isLateZi?: boolean;
+    gender?: 'male' | 'female';
+    name?: string;
+    calendarType?: 'solar' | 'lunar';
+    isLeapMonth?: boolean;
+  },
+): {
+  birthInfo: BirthInfo;
+  viewState?: Partial<ViewState>;
+  activeProfileId?: string;
+  isDefaultSample: boolean;
+  resolvedFrom: 'explicit' | 'activeSession' | 'savedProfile' | 'defaultSample';
+} {
+  const hasExplicit =
+    typeof explicit?.year === 'number' &&
+    typeof explicit?.month === 'number' &&
+    typeof explicit?.day === 'number';
+  if (hasExplicit) {
+    return {
+      birthInfo: convertCalendarBirthInput(explicit!),
+      isDefaultSample: false,
+      resolvedFrom: 'explicit',
+    };
+  }
+  if (store.activeSession?.birthInfo) {
+    return {
+      birthInfo: store.activeSession.birthInfo,
+      viewState: store.activeSession.viewState,
+      activeProfileId: store.activeSession.activeProfileId,
+      isDefaultSample: false,
+      resolvedFrom: 'activeSession',
+    };
+  }
+  const lastSaved =
+    (store.lastProfileId && store.profiles.find(p => p.id === store.lastProfileId)) ||
+    store.profiles[0];
+  if (lastSaved) {
+    return {
+      birthInfo: lastSaved.birthInfo,
+      activeProfileId: lastSaved.id,
+      isDefaultSample: false,
+      resolvedFrom: 'savedProfile',
+    };
+  }
+  return {
+    birthInfo: DEFAULT_SHOWCASE_BIRTH,
+    isDefaultSample: true,
+    resolvedFrom: 'defaultSample',
+  };
+}
+
+function readWebProfilesFromSqlite(): {
+  webProfiles: SavedProfile[];
+  webSancaiByChartKey: Record<string, SancaiInput>;
+} {
+  const dbPath = resolveLibraryDbPath();
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return { webProfiles: [], webSancaiByChartKey: {} };
+  }
+  try {
+    process.env.ZIWEI_DB_PATH = dbPath;
+    sqliteDb.getDb(dbPath);
+    const sync = sqliteDb.pullChanges(0);
+
+    const webSancaiByChartKey: Record<string, SancaiInput> = {};
+    for (const s of sync.sancai) {
+      if (s.deletedAt || !s.data) continue;
+      webSancaiByChartKey[s.chartKey] = s.data;
+    }
+
+    const webProfiles: SavedProfile[] = sync.charts
+      .filter(c => !c.deletedAt && c.form)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .slice(0, 30)
+      .map(c => {
+        const birthInfo = formToBirthInfo(c.form);
+        return {
+          id: `web::${c.chartKey}`,
+          name: c.label || birthInfo.name || `${birthInfo.year}-${birthInfo.month}-${birthInfo.day}`,
+          birthInfo,
+          updatedAt: new Date(c.updatedAt || Date.now()).toISOString(),
+          source: 'web' as const,
+          sancai: webSancaiByChartKey[c.chartKey],
+        };
+      })
+      .filter(p => p.birthInfo.year >= 1900 && p.birthInfo.month >= 1 && p.birthInfo.day >= 1);
+
+    return { webProfiles, webSancaiByChartKey };
+  } catch {
+    return { webProfiles: [], webSancaiByChartKey: {} };
+  }
 }
 
 function normalizeBirthInfo(
@@ -278,6 +462,44 @@ function buildCompactChartPayload(
     tier: r.tier,
   }));
 
+  const fullChartContext = buildChartContext(chart, {
+    view: viewState.view as ChartViewMode,
+    liunianYear: viewState.liunianYear,
+    liuyueMonth: viewState.liuyueMonth,
+    liuriDate: viewState.liuriDate,
+    liushiHour: viewState.liushiHour,
+  });
+
+  const { webProfiles, webSancaiByChartKey } = readWebProfilesFromSqlite();
+  const cKey = makeChartKey(birthInfo);
+  const localSancai = store.sancaiByChartKey?.[cKey];
+  const matchedWebSancai = Object.entries(webSancaiByChartKey).find(([k]) => k.includes(`${birthInfo.year}-${birthInfo.month}-${birthInfo.day}`))?.[1];
+  const sancaiData: (SancaiInput & { notes?: string }) | null = localSancai
+    ? { human: localSancai.human, geo: localSancai.geo, notes: localSancai.notes }
+    : matchedWebSancai
+      ? { human: matchedWebSancai.human, geo: matchedWebSancai.geo }
+      : null;
+
+  let sancaiSummary = '';
+  if (sancaiData && (sancaiData.human || sancaiData.geo)) {
+    try {
+      const sancaiAnalysis = analyzeSancai(chart, {
+        human: sancaiData.human,
+        geo: sancaiData.geo,
+      });
+      if (sancaiAnalysis.hasHumanInput || sancaiAnalysis.hasGeoInput) {
+        const sCtx = buildSancaiContext(chart, { human: sancaiData.human, geo: sancaiData.geo }, sancaiAnalysis, {
+          includeBaseChartDirections: false,
+        });
+        sancaiSummary = sancaiData.notes ? `${sCtx}\n补充现实背景：${sancaiData.notes}` : sCtx;
+      } else if (sancaiData.notes) {
+        sancaiSummary = `【补充现实背景】${sancaiData.notes}`;
+      }
+    } catch {
+      sancaiSummary = sancaiData.notes ? `【补充现实背景】${sancaiData.notes}` : '';
+    }
+  }
+
   return {
     chart,
     transit,
@@ -285,8 +507,12 @@ function buildCompactChartPayload(
     diagnosisSummary,
     starSystems,
     atomicRules,
+    fullChartContext,
+    sancaiData,
+    sancaiSummary,
     viewState,
     savedProfiles: store.profiles,
+    webProfiles,
     activeProfileId: activeProfileId ?? null,
     isDefaultSample,
   };
@@ -518,9 +744,11 @@ const VIEW_STATE_SCHEMA = z.object({
 });
 
 const OPEN_CHART_INPUT_SCHEMA = z.object({
-  year: z.number().int().min(1900).max(2100).optional().describe('公历出生年（如 1990）'),
-  month: z.number().int().min(1).max(12).optional().describe('公历出生月 1-12'),
-  day: z.number().int().min(1).max(31).optional().describe('公历出生日 1-31'),
+  year: z.number().int().min(1900).max(2100).optional().describe('出生年（默认公历；若 calendarType=lunar 则为农历年）'),
+  month: z.number().int().min(1).max(12).optional().describe('出生月 1-12'),
+  day: z.number().int().min(1).max(31).optional().describe('出生日 1-31'),
+  calendarType: z.enum(['solar', 'lunar']).optional().describe('历法：solar(公历，默认) | lunar(农历)'),
+  isLeapMonth: z.boolean().optional().describe('当 calendarType=lunar 时是否闰月'),
   hour: z
     .number()
     .int()
@@ -538,20 +766,39 @@ const OPEN_CHART_INPUT_SCHEMA = z.object({
   liushiHour: z.number().int().min(0).max(11).optional().describe('流时地支索引 0-11'),
 });
 
+const SANCAI_PAYLOAD_SCHEMA = z.object({
+  human: z.record(z.string(), z.unknown()).optional(),
+  geo: z.record(z.string(), z.unknown()).optional(),
+  notes: z.string().optional(),
+});
+
 const CHART_ACTION_INPUT_SCHEMA = z.object({
   action: z.enum([
     'compute',
     'saveProfile',
     'loadProfile',
     'deleteProfile',
+    'loadWebProfile',
+    'saveSancai',
+    'synastry',
     'inspectPalace',
     'inferHour',
   ]),
-  birth: BIRTH_OBJECT_SCHEMA.optional(),
+  birth: BIRTH_OBJECT_SCHEMA.extend({
+    calendarType: z.enum(['solar', 'lunar']).optional(),
+    isLeapMonth: z.boolean().optional(),
+  }).optional(),
+  partnerBirth: BIRTH_OBJECT_SCHEMA.extend({
+    calendarType: z.enum(['solar', 'lunar']).optional(),
+    isLeapMonth: z.boolean().optional(),
+  }).optional(),
+  relation: z.string().optional(),
+  targetYear: z.number().int().min(1900).max(2100).optional(),
   viewState: VIEW_STATE_SCHEMA.optional(),
   profileId: z.string().optional(),
   profileName: z.string().optional(),
   branch: z.number().int().min(0).max(11).optional(),
+  sancai: SANCAI_PAYLOAD_SCHEMA.optional(),
   inferInput: z
     .object({
       year: z.number().int().min(1900).max(2100),
@@ -622,73 +869,59 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
     async (args: z.infer<typeof OPEN_CHART_INPUT_SCHEMA>) => {
       try {
         const store = readProfilesStore(dataDir);
-        const hasBirthInput =
-          typeof args.year === 'number' &&
-          typeof args.month === 'number' &&
-          typeof args.day === 'number';
-
-        let birthInfo: BirthInfo;
-        let isDefaultSample = false;
-        let activeProfileId: string | undefined;
-
-        if (hasBirthInput) {
-          birthInfo = normalizeBirthInfo(
-            {
-              year: args.year,
-              month: args.month,
-              day: args.day,
-              hour: args.hour,
-              isLateZi: args.isLateZi,
-              gender: args.gender,
-              name: args.name,
-            },
-            {
-              ...DEFAULT_SHOWCASE_BIRTH,
-              name: args.name?.trim() || '命盘',
-            },
-          );
-        } else {
-          const lastSaved =
-            (store.lastProfileId && store.profiles.find(p => p.id === store.lastProfileId)) ||
-            store.profiles[0];
-          if (lastSaved) {
-            birthInfo = lastSaved.birthInfo;
-            activeProfileId = lastSaved.id;
-            isDefaultSample = false;
-          } else {
-            birthInfo = DEFAULT_SHOWCASE_BIRTH;
-            isDefaultSample = true;
-          }
-        }
-
-        const payload = buildCompactChartPayload(
-          birthInfo,
-          {
-            view: args.view,
-            liunianYear: args.liunianYear,
-            liuyueMonth: args.liuyueMonth,
-            liuriDate: args.liuriDate,
-            liushiHour: args.liushiHour,
-          },
-          store,
-          isDefaultSample,
-          activeProfileId,
-        );
-
-        const contextText = buildChartContext(payload.chart, {
-          view: payload.viewState.view as ChartViewMode,
-          liunianYear: payload.viewState.liunianYear,
-          liuyueMonth: payload.viewState.liuyueMonth,
-          liuriDate: payload.viewState.liuriDate,
-          liushiHour: payload.viewState.liushiHour,
+        const resolved = resolveActiveContextState(store, {
+          year: args.year,
+          month: args.month,
+          day: args.day,
+          hour: args.hour,
+          isLateZi: args.isLateZi,
+          gender: args.gender,
+          name: args.name,
+          calendarType: args.calendarType,
+          isLeapMonth: args.isLeapMonth,
         });
 
-        const headerNote = isDefaultSample
+        const hasExplicitView =
+          args.view !== undefined ||
+          args.liunianYear !== undefined ||
+          args.liuyueMonth !== undefined ||
+          args.liuriDate !== undefined ||
+          args.liushiHour !== undefined;
+
+        const targetView: Partial<ViewState> = hasExplicitView
+          ? {
+              view: args.view ?? resolved.viewState?.view ?? 'mingpan',
+              liunianYear: args.liunianYear ?? resolved.viewState?.liunianYear,
+              liuyueMonth: args.liuyueMonth ?? resolved.viewState?.liuyueMonth,
+              liuriDate: args.liuriDate ?? resolved.viewState?.liuriDate,
+              liushiHour: args.liushiHour ?? resolved.viewState?.liushiHour,
+            }
+          : (resolved.viewState ?? { view: 'mingpan' });
+
+        const payload = buildCompactChartPayload(
+          resolved.birthInfo,
+          targetView,
+          store,
+          resolved.isDefaultSample,
+          resolved.activeProfileId,
+        );
+
+        if (resolved.resolvedFrom === 'explicit' || hasExplicitView) {
+          store.activeSession = {
+            birthInfo: resolved.birthInfo,
+            viewState: payload.viewState,
+            activeProfileId: resolved.activeProfileId,
+            updatedAt: new Date().toISOString(),
+          };
+          writeProfilesStore(dataDir, store);
+        }
+
+        const headerNote = resolved.isDefaultSample
           ? '[提示] 当前未传入具体生辰且暂无本地存档，已加载默认示例命盘（1990-05-15 午时 男）。用户可在侧边栏表单直接输入自己的生辰重排。\n\n'
           : '';
 
         return {
-          content: [{ type: 'text', text: `${headerNote}${contextText}` }],
+          content: [{ type: 'text', text: `${headerNote}${payload.fullChartContext}${payload.sancaiSummary ? `\n\n${payload.sancaiSummary}` : ''}` }],
           structuredContent: payload,
         };
       } catch (err) {
@@ -707,7 +940,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
     'ziwei_chart_action',
     {
       title: '紫微交互面板动作',
-      description: '供交互式命盘 UI 内部调用：重算命盘/视图、存取本地命盘档案、探查指定宫位三方四正及定生时。',
+      description: '供交互式命盘 UI 内部调用：重算命盘/视图、存取本地/Web库命盘档案、保存三才、双盘合参、探查宫位及定生时。',
       inputSchema: CHART_ACTION_INPUT_SCHEMA,
       _meta: {
         ui: { visibility: ['app'] },
@@ -722,7 +955,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
             if (!args.birth) {
               throw new Error('compute 动作需要 birth 参数');
             }
-            const birthInfo = normalizeBirthInfo(args.birth, DEFAULT_SHOWCASE_BIRTH);
+            const birthInfo = convertCalendarBirthInput(args.birth);
             const payload = buildCompactChartPayload(
               birthInfo,
               args.viewState,
@@ -730,6 +963,13 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               false,
               args.profileId,
             );
+            store.activeSession = {
+              birthInfo,
+              viewState: payload.viewState,
+              activeProfileId: args.profileId,
+              updatedAt: new Date().toISOString(),
+            };
+            writeProfilesStore(dataDir, store);
             return {
               content: [{ type: 'text', text: `已重算命盘：${birthInfo.name || '命主'} (${payload.chart.wuxingJuName})` }],
               structuredContent: payload,
@@ -740,7 +980,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
             if (!args.birth) {
               throw new Error('saveProfile 动作需要 birth 参数');
             }
-            const birthInfo = normalizeBirthInfo(args.birth, DEFAULT_SHOWCASE_BIRTH);
+            const birthInfo = convertCalendarBirthInput(args.birth);
             const displayName =
               args.profileName?.trim() ||
               birthInfo.name?.trim() ||
@@ -754,6 +994,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               name: displayName,
               birthInfo: savedBirth,
               updatedAt: nowIso,
+              source: 'local',
             };
             if (existingIdx >= 0) {
               store.profiles[existingIdx] = record;
@@ -761,8 +1002,6 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               store.profiles.unshift(record);
             }
             store.lastProfileId = id;
-            writeProfilesStore(dataDir, store);
-
             const payload = buildCompactChartPayload(
               savedBirth,
               args.viewState,
@@ -770,6 +1009,13 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               false,
               id,
             );
+            store.activeSession = {
+              birthInfo: savedBirth,
+              viewState: payload.viewState,
+              activeProfileId: id,
+              updatedAt: nowIso,
+            };
+            writeProfilesStore(dataDir, store);
             return {
               content: [{ type: 'text', text: `已保存命盘档案「${displayName}」` }],
               structuredContent: payload,
@@ -785,7 +1031,6 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               throw new Error(`未找到命盘档案: ${args.profileId}`);
             }
             store.lastProfileId = found.id;
-            writeProfilesStore(dataDir, store);
             const payload = buildCompactChartPayload(
               found.birthInfo,
               args.viewState,
@@ -793,9 +1038,119 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
               false,
               found.id,
             );
+            store.activeSession = {
+              birthInfo: found.birthInfo,
+              viewState: payload.viewState,
+              activeProfileId: found.id,
+              updatedAt: new Date().toISOString(),
+            };
+            writeProfilesStore(dataDir, store);
             return {
               content: [{ type: 'text', text: `已加载命盘档案「${found.name}」` }],
               structuredContent: payload,
+            };
+          }
+
+          case 'loadWebProfile': {
+            if (!args.profileId) {
+              throw new Error('loadWebProfile 动作需要 profileId 参数');
+            }
+            const { webProfiles } = readWebProfilesFromSqlite();
+            const found = webProfiles.find(p => p.id === args.profileId);
+            if (!found) {
+              throw new Error(`未在 Web 同步库找到档案: ${args.profileId}`);
+            }
+            const cKey = makeChartKey(found.birthInfo);
+            if (found.sancai && !(store.sancaiByChartKey && store.sancaiByChartKey[cKey])) {
+              store.sancaiByChartKey = store.sancaiByChartKey ?? {};
+              store.sancaiByChartKey[cKey] = {
+                human: found.sancai.human,
+                geo: found.sancai.geo,
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            const payload = buildCompactChartPayload(
+              found.birthInfo,
+              args.viewState,
+              store,
+              false,
+              found.id,
+            );
+            store.activeSession = {
+              birthInfo: found.birthInfo,
+              viewState: payload.viewState,
+              activeProfileId: found.id,
+              updatedAt: new Date().toISOString(),
+            };
+            writeProfilesStore(dataDir, store);
+            return {
+              content: [{ type: 'text', text: `已从 Web 档案库载入「${found.name}」` }],
+              structuredContent: payload,
+            };
+          }
+
+          case 'saveSancai': {
+            const targetBirth = args.birth
+              ? convertCalendarBirthInput(args.birth)
+              : resolveActiveContextState(store).birthInfo;
+            const cKey = makeChartKey(targetBirth);
+            store.sancaiByChartKey = store.sancaiByChartKey ?? {};
+            store.sancaiByChartKey[cKey] = {
+              human: (args.sancai?.human as HumanProfile | undefined) ?? undefined,
+              geo: (args.sancai?.geo as GeoProfile | undefined) ?? undefined,
+              notes: typeof args.sancai?.notes === 'string' ? args.sancai.notes.trim() : undefined,
+              updatedAt: new Date().toISOString(),
+            };
+            const payload = buildCompactChartPayload(
+              targetBirth,
+              args.viewState,
+              store,
+              false,
+              args.profileId,
+            );
+            store.activeSession = {
+              birthInfo: targetBirth,
+              viewState: payload.viewState,
+              activeProfileId: args.profileId,
+              updatedAt: new Date().toISOString(),
+            };
+            writeProfilesStore(dataDir, store);
+            return {
+              content: [{ type: 'text', text: '已保存三才人·地档案并同步至当前命盘上下文' }],
+              structuredContent: payload,
+            };
+          }
+
+          case 'synastry': {
+            const primaryBirth = args.birth
+              ? convertCalendarBirthInput(args.birth)
+              : resolveActiveContextState(store).birthInfo;
+            if (!args.partnerBirth) {
+              throw new Error('synastry 动作需要 partnerBirth 参数');
+            }
+            const partnerBirth = convertCalendarBirthInput(args.partnerBirth);
+            const chartA = generateChart(primaryBirth);
+            const chartB = generateChart(partnerBirth);
+            const { relation, requested } = mapSynastryRelation(args.relation);
+            const analysis = analyzeSynastry(chartA, chartB, {
+              relation,
+              targetYear: args.targetYear,
+              labelA: primaryBirth.name || '命主',
+              labelB: partnerBirth.name || '合盘对象',
+            });
+            const diagnosisText = formatSynastryDiagnosis(analysis);
+            return {
+              content: [{ type: 'text', text: diagnosisText }],
+              structuredContent: {
+                synastry: {
+                  requestedRelation: requested,
+                  diagnosisText,
+                  summary: analysis.headline,
+                  relation: analysis.relation,
+                  riskYears: analysis.sharedYears,
+                  analysis,
+                },
+              },
             };
           }
 
@@ -806,6 +1161,9 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
             store.profiles = store.profiles.filter(p => p.id !== args.profileId);
             if (store.lastProfileId === args.profileId) {
               store.lastProfileId = store.profiles[0]?.id;
+            }
+            if (store.activeSession?.activeProfileId === args.profileId) {
+              store.activeSession = undefined;
             }
             writeProfilesStore(dataDir, store);
 
@@ -1091,28 +1449,16 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
       try {
         const limit = args.limit ?? 6;
         const store = readProfilesStore(dataDir);
-        const fallbackBirth =
-          (store.lastProfileId && store.profiles.find(p => p.id === store.lastProfileId)?.birthInfo) ||
-          store.profiles[0]?.birthInfo ||
-          DEFAULT_SHOWCASE_BIRTH;
-
-        const hasExplicitChart =
-          typeof args.year === 'number' &&
-          typeof args.month === 'number' &&
-          typeof args.day === 'number';
-        const birthInfo = hasExplicitChart
-          ? normalizeBirthInfo(
-              {
-                year: args.year,
-                month: args.month,
-                day: args.day,
-                hour: args.hour,
-                isLateZi: args.isLateZi,
-                gender: args.gender,
-              },
-              DEFAULT_SHOWCASE_BIRTH,
-            )
-          : fallbackBirth;
+        const resolved = resolveActiveContextState(store, {
+          year: args.year,
+          month: args.month,
+          day: args.day,
+          hour: args.hour,
+          isLateZi: args.isLateZi,
+          gender: args.gender,
+        });
+        const hasExplicitChart = resolved.resolvedFrom === 'explicit';
+        const birthInfo = resolved.birthInfo;
 
         const chart = generateChart(birthInfo);
         const atomicRules = matchAtomicRules(chart, args.query, { limit });
@@ -1203,13 +1549,13 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
     {
       title: '零Token红队质量审计',
       description:
-        '对紫微解盘草稿执行 6 道零 Token 确定性红队审计门禁（星曜庙陷四化幻觉、紧接下一大限警报、巴纳姆废话黑名单、三合飞星混流、引用出处核验、医疗绝对化红线）。',
+        '对紫微解盘草稿执行 6 道零 Token 确定性红队审计门禁（星曜庙陷四化幻觉、紧接下一大限警报、巴纳姆废话黑名单、三合飞星混流、引用出处核验、医疗绝对化红线）。生辰参数可省略，省略时自动对齐侧边栏当前激活命盘。',
       inputSchema: z.object({
-        year: z.number().int().min(1900).max(2100),
-        month: z.number().int().min(1).max(12),
-        day: z.number().int().min(1).max(31),
-        hour: z.number().int().min(0).max(11),
-        gender: GENDER_SCHEMA,
+        year: z.number().int().min(1900).max(2100).optional(),
+        month: z.number().int().min(1).max(12).optional(),
+        day: z.number().int().min(1).max(31).optional(),
+        hour: z.number().int().min(0).max(11).optional(),
+        gender: GENDER_SCHEMA.optional(),
         isLateZi: z.boolean().optional(),
         draftText: z.string().describe('待审计的紫微解盘草稿文本'),
         injectedContext: z.string().optional().describe('解盘时实际注入的上下文原文，用于校验引用标签'),
@@ -1221,7 +1567,8 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
     },
     async args => {
       try {
-        const chart = generateChart({
+        const store = readProfilesStore(dataDir);
+        const resolved = resolveActiveContextState(store, {
           year: args.year,
           month: args.month,
           day: args.day,
@@ -1229,6 +1576,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
           isLateZi: args.isLateZi,
           gender: args.gender,
         });
+        const chart = generateChart(resolved.birthInfo);
         const result = auditReadingDraft(chart, args.draftText, {
           ...(args.injectedContext !== undefined ? { injectedContext: args.injectedContext } : {}),
           ...(args.allowedTags !== undefined ? { allowedTags: args.allowedTags } : {}),
@@ -1260,6 +1608,8 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
         return {
           content: [{ type: 'text', text: lines.join('\n') }],
           structuredContent: {
+            resolvedFrom: resolved.resolvedFrom,
+            birthInfo: resolved.birthInfo,
             passed: result.passed,
             score: result.score,
             summary: result.summary,
@@ -1272,6 +1622,209 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
         return {
           isError: true,
           content: [{ type: 'text', text: `红队审计失败: ${msg}` }],
+        };
+      }
+    },
+  );
+
+  // 8. Model-visible tool: ziwei_sancai
+  server.registerTool(
+    'ziwei_sancai',
+    {
+      title: '天人地三才确定性合参',
+      description:
+        '结合紫微命盘（天）、个人发旋/婚恋/职业/体征（人）与现居城市/阳宅坐向/厨厕方位（地），输出确定性八卦九宫诊断、发旋生时核验与《地脉道》《人间道》避忌方位指南。',
+      inputSchema: z.object({
+        year: z.number().int().min(1900).max(2100).optional(),
+        month: z.number().int().min(1).max(12).optional(),
+        day: z.number().int().min(1).max(31).optional(),
+        hour: z.number().int().min(0).max(11).optional(),
+        isLateZi: z.boolean().optional(),
+        gender: GENDER_SCHEMA.optional(),
+        human: z.record(z.string(), z.unknown()).optional(),
+        geo: z.record(z.string(), z.unknown()).optional(),
+        query: z.string().optional(),
+      }),
+    },
+    async args => {
+      try {
+        const store = readProfilesStore(dataDir);
+        const resolved = resolveActiveContextState(store, {
+          year: args.year,
+          month: args.month,
+          day: args.day,
+          hour: args.hour,
+          isLateZi: args.isLateZi,
+          gender: args.gender,
+        });
+        const chart = generateChart(resolved.birthInfo);
+        const cKey = makeChartKey(resolved.birthInfo);
+        const stored = store.sancaiByChartKey?.[cKey];
+        const human = (args.human as HumanProfile | undefined) ?? stored?.human;
+        const geo = (args.geo as GeoProfile | undefined) ?? stored?.geo;
+
+        const analysis = analyzeSancai(chart, { human, geo });
+        const sancaiContext = buildSancaiContext(chart, { human, geo }, analysis, {
+          includeBaseChartDirections: true,
+        });
+        const knowledge = retrieveSancaiKnowledge(chart, {
+          query: args.query ?? '阳宅 方位 脏腑',
+          human,
+          geo,
+          analysis,
+        });
+        const knowledgeText = formatSancaiKnowledgeForPrompt(knowledge);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${sancaiContext}${knowledgeText ? `\n\n【三才原典参考】\n${knowledgeText}` : ''}`,
+            },
+          ],
+          structuredContent: {
+            resolvedFrom: resolved.resolvedFrom,
+            birthInfo: resolved.birthInfo,
+            analysis,
+            sancaiContext,
+            knowledgeCount: knowledge.length,
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `三才合参失败: ${msg}` }],
+        };
+      }
+    },
+  );
+
+  // 9. Model-visible tool: ziwei_build_dossier
+  server.registerTool(
+    'ziwei_build_dossier',
+    {
+      title: '极限会诊全量底稿打包器',
+      description:
+        '零外部 API 一键组装极限宗师会诊所需的全部确定性底稿：完整十二宫与宗师推理、多流年与过往事件精确回溯时间轴、三才人地诊断、Top 10 原典原子规则、Top 12 康奈尔笔记与 SQLite 全量典籍原文。',
+      inputSchema: z.object({
+        year: z.number().int().min(1900).max(2100).optional(),
+        month: z.number().int().min(1).max(12).optional(),
+        day: z.number().int().min(1).max(31).optional(),
+        hour: z.number().int().min(0).max(11).optional(),
+        isLateZi: z.boolean().optional(),
+        gender: GENDER_SCHEMA.optional(),
+        query: z.string().optional().describe('本次提问主题或关注事件（用于多流年回溯与精准检索）'),
+        userFacts: z.string().optional().describe('用户已给出的现实背景线索（自动并入多流年回溯）'),
+        view: TIME_VIEW_SCHEMA.optional(),
+        liunianYear: z.number().int().min(1900).max(2100).optional(),
+      }),
+    },
+    async args => {
+      try {
+        const store = readProfilesStore(dataDir);
+        const resolved = resolveActiveContextState(store, {
+          year: args.year,
+          month: args.month,
+          day: args.day,
+          hour: args.hour,
+          isLateZi: args.isLateZi,
+          gender: args.gender,
+        });
+        const birthInfo = resolved.birthInfo;
+        const chart = generateChart(birthInfo);
+        const view: TimeView = args.view ?? resolved.viewState?.view ?? 'mingpan';
+        const anchorYear = args.liunianYear ?? resolved.viewState?.liunianYear ?? new Date().getFullYear();
+
+        const chartContext = buildChartContext(chart, {
+          view: view as ChartViewMode,
+          liunianYear: anchorYear,
+          liuyueMonth: resolved.viewState?.liuyueMonth,
+          liuriDate: resolved.viewState?.liuriDate,
+          liushiHour: resolved.viewState?.liushiHour,
+        });
+
+        const multiYearTimeline = buildMultiYearTransitTimeline(chart, {
+          anchorYear,
+          queryTexts: [args.query ?? '', args.userFacts ?? ''].filter(Boolean),
+        });
+
+        const cKey = makeChartKey(birthInfo);
+        const storedSancai = store.sancaiByChartKey?.[cKey];
+        const { webSancaiByChartKey } = readWebProfilesFromSqlite();
+        const webSancai = Object.entries(webSancaiByChartKey).find(([k]) =>
+          k.includes(`${birthInfo.year}-${birthInfo.month}-${birthInfo.day}`),
+        )?.[1];
+        const human = storedSancai?.human ?? webSancai?.human;
+        const geo = storedSancai?.geo ?? webSancai?.geo;
+        const sancaiAnalysis = analyzeSancai(chart, { human, geo });
+        const hasSancai = sancaiAnalysis.hasHumanInput || sancaiAnalysis.hasGeoInput || Boolean(storedSancai?.notes);
+        const sancaiContext = hasSancai
+          ? `${buildSancaiContext(chart, { human, geo }, sancaiAnalysis, { includeBaseChartDirections: true })}${storedSancai?.notes ? `\n补充现实背景：${storedSancai.notes}` : ''}`
+          : '';
+
+        const searchQ = args.query?.trim() || '命宫 夫妻 财帛 官禄 化忌 大限';
+        const atomicRules = matchAtomicRules(chart, searchQ, { limit: 10 });
+        const knowledgeEntries = retrieveKnowledge(chart, {
+          query: searchQ,
+          view: view as ChartViewMode,
+          limit: 12,
+          maxChars: 4200,
+        });
+
+        const dbPath = resolveLibraryDbPath();
+        let dynamicSnippets: ReturnType<typeof retrieveDynamicLibrarySnippets> = [];
+        let librarySourceMode = 'in-memory-fallback';
+        if (dbPath) {
+          process.env.ZIWEI_DB_PATH = dbPath;
+          librarySourceMode = `sqlite:${dbPath}`;
+          dynamicSnippets = retrieveDynamicLibrarySnippets(searchQ, chart, {
+            limit: 8,
+            maxChars: 3600,
+            db: sqliteDb,
+            forceScan: false,
+            includeCornellNotes: true,
+          });
+        } else {
+          dynamicSnippets = retrieveDynamicLibrarySnippets(searchQ, chart, {
+            limit: 8,
+            maxChars: 3600,
+            db: getFallbackNoDbAdapter(),
+            forceScan: false,
+            includeCornellNotes: true,
+          });
+        }
+
+        const dossierParts = [
+          chartContext,
+          multiYearTimeline ? `\n---\n${multiYearTimeline}` : '',
+          sancaiContext ? `\n---\n【三才人·地确定性档案】\n${sancaiContext}` : '',
+          `\n---\n【Top ${atomicRules.length} 原典原子规则命中】\n${atomicRules.map((r, i) => `${i + 1}. [${r.source}] ${r.title}：${r.verdict}\n   原文：「${r.quote}」`).join('\n')}`,
+          `\n---\n【Top ${knowledgeEntries.length} 《天纪》康奈尔精读笔记】\n${formatKnowledgeForPrompt(knowledgeEntries)}`,
+          dynamicSnippets.length > 0
+            ? `\n---\n【全量本地教材与典籍补充 (${dynamicSnippets.length} 条 · ${librarySourceMode})】\n${dynamicSnippets.map((s, i) => `${i + 1}. [${s.category} · ${s.title}]\n${s.snippet}`).join('\n\n')}`
+            : '',
+        ].filter(Boolean);
+
+        return {
+          content: [{ type: 'text', text: dossierParts.join('\n') }],
+          structuredContent: {
+            resolvedFrom: resolved.resolvedFrom,
+            birthInfo,
+            viewState: { view, anchorYear },
+            librarySourceMode,
+            counts: {
+              atomicRules: atomicRules.length,
+              knowledgeEntries: knowledgeEntries.length,
+              dynamicSnippets: dynamicSnippets.length,
+            },
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `构建极限会诊底稿失败: ${msg}` }],
         };
       }
     },

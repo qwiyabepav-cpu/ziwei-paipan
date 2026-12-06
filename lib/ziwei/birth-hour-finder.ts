@@ -78,7 +78,7 @@ function getEffectiveMajorsAndAll(palace: Palace, byBranch: Map<number, Palace>)
 function summarizePalaceStars(p: Palace): string {
   const majors = p.stars.filter(s => s.type === 'major');
   const extras = p.stars.filter(
-    s => s.type === 'lucky' || s.type === 'sha' || s.name === '禄存' || s.name === '天刑' || s.siHua
+    s => s.type !== 'major' && (s.type === 'lucky' || s.type === 'sha' || s.name === '禄存' || s.name === '天刑' || Boolean(s.siHua))
   );
   const parts = [...majors, ...extras.slice(0, 4)].map(
     s => `${s.name}${s.brightnessRaw ? `(${s.brightnessRaw})` : ''}${s.siHua ? `[化${s.siHua}]` : ''}`
