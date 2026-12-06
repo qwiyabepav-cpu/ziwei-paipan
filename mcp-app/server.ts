@@ -1646,7 +1646,7 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
     {
       title: '检索《天机道》原典与康奈尔笔记',
       description:
-        '离线极速检索 834 条《天机道》原典原子规则、视频精读康奈尔笔记以及本地 SQLite/典籍动态库片段（当 data/ziwei.db 缺席时自动优雅降级）。',
+        '离线极速检索 832 条《天机道》原典原子规则、视频精读康奈尔笔记以及本地 SQLite/典籍动态库片段（当 data/ziwei.db 缺席时自动优雅降级）。',
       inputSchema: z.object({
         query: z.string().min(1).describe('检索关键词或问题，如「廉贞化忌」「夫妻宫空宫」「太阳落陷」'),
         year: z.number().int().min(1900).max(2100).optional(),

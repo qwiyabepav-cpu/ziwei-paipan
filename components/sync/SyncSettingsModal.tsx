@@ -369,7 +369,7 @@ export default function SyncSettingsModal({ open, onClose }: SyncSettingsModalPr
           {!isTauri && isLoopbackWeb && (
             <div className="sync-section-card">
               <div className="sync-section-title">
-                <span>本机配对中心（供 Windows / Android 客户端接入）</span>
+                <span>本机局域网 / 多端浏览器配对中心</span>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button type="button" onClick={handleRescan} disabled={rescanning} className="btn-ghost" style={{ padding: '4px 9px' }}>
                     {rescanning ? '扫描中…' : '重新扫描资料库'}

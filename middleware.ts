@@ -7,10 +7,6 @@ function isAllowedOrigin(origin: string): boolean {
   const trimmed = origin.trim();
   if (!trimmed) return false;
 
-  if (trimmed.startsWith('tauri://')) {
-    return trimmed === 'tauri://localhost' || /^tauri:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(trimmed);
-  }
-
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -24,7 +20,6 @@ function isAllowedOrigin(origin: string): boolean {
 
   const host = parsed.hostname.toLowerCase();
   if (
-    host === 'tauri.localhost' ||
     host === 'localhost' ||
     host === '127.0.0.1' ||
     host === '[::1]' ||

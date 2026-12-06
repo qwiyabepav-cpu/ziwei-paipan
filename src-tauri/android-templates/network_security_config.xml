@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-  <!-- 允许局域网 (192.168.x / 10.x) 与 Tailscale (100.x) HTTP 明文直连主机 -->
-  <base-config cleartextTrafficPermitted="true" />
-</network-security-config>

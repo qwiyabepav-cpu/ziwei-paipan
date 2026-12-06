@@ -278,13 +278,10 @@ test('getServerUrls：按 PORT 生成地址并包含本机回环', () => {
   }
 });
 
-test('middleware CORS：匹配 /api/:path*、放行 Tauri/Tailscale/局域网并拒绝外部恶意 Origin', () => {
+test('middleware CORS：匹配 /api/:path*、放行局域网/Tailscale/回环并拒绝外部恶意 Origin', () => {
   assert.equal(middlewareConfig.matcher, '/api/:path*');
 
   const allowedOrigins = [
-    'tauri://localhost',
-    'http://tauri.localhost',
-    'https://tauri.localhost',
     'http://localhost:3000',
     'http://127.0.0.1:1420',
     'http://100.95.246.48:3002',

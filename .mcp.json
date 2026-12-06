@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ziwei-studio": {
+      "command": "node",
+      "args": ["mcp-app/dist/server.mjs"]
+    }
+  }
+}

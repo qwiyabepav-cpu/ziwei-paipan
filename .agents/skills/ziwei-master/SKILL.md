@@ -21,7 +21,7 @@ description: >-
 - `ziwei_build_dossier`：**极限模式全量底稿打包器**（0-Token），一次聚齐完整十二宫与宗师推理、多流年与过往事件精确回溯时间轴、三才「人·地」档案、Top 10 原典原子规则、Top 12 康奈尔笔记与 SQLite 全量典籍片段（省略生辰时自动对齐侧边栏当前激活命盘）。
 - `ziwei_infer_hour`：缺生时时遍历 12 时辰盲推定盘（支持 `all12: true` 输出全天 12 盘骨架）。
 - `ziwei_synastry`：双盘合参（感情/合伙/亲子/上下级），扫描命身轴线互扣与近四年同步流年。
-- `ziwei_search_library`：离线检索 834 条原典原子规则、视频精读康奈尔笔记与本地 SQLite 典籍片段（无 `data/ziwei.db` 时自动降级；生辰可省略）。
+- `ziwei_search_library`：离线检索 832 条原典原子规则、视频精读康奈尔笔记与本地 SQLite 典籍片段（无 `data/ziwei.db` 时自动降级；生辰可省略）。
 - `ziwei_audit_draft`：零 Token 6 门禁红队审计，校验星曜庙陷四化幻觉、下一大限防线、巴纳姆黑名单、派系混流、引用出处与医药红线（生辰可省略，自动对齐当前激活命盘）。
 
 ### B. 零 API CLI（Claude Code / Codex / Cursor / 终端通用）

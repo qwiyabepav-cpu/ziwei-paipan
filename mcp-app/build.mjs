@@ -40,6 +40,7 @@ export async function buildMcpApp() {
     platform: 'browser',
     target: ['es2020'],
     minify: true,
+    charset: 'utf8',
     legalComments: 'none',
     plugins: [trimZodLocalesPlugin],
   });

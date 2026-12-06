@@ -119,8 +119,8 @@ export async function installMcpPlugin(argv = process.argv.slice(2)) {
   const mcpConfig = {
     mcpServers: {
       'ziwei-studio': {
-        command: 'bash',
-        args: ['${PLUGIN_ROOT}/bin/ziwei-mcp-server', '--data_dir=${PLUGIN_DATA}'],
+        command: 'node',
+        args: ['${PLUGIN_ROOT}/dist/server.mjs', '--data_dir=${PLUGIN_DATA}'],
         ...(Object.keys(envConfig).length > 0 ? { env: envConfig } : {}),
         tools: {
           ziwei_open_chart: { eager: true },

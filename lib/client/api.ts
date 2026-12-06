@@ -21,12 +21,9 @@ export interface CachedFileInfo {
   updatedAt?: number;
 }
 
-/** 检测是否运行在 Tauri 桌面或移动端原生壳内。 */
+/** 是否运行在原生桌面/移动壳内（当前架构仅保留 Web / MCP / CLI，固定返回 false）。 */
 export function isTauriRuntime(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
-  );
+  return false;
 }
 
 /** 检测当前浏览器是否直接访问本机回环服务。 */
@@ -207,22 +204,8 @@ export async function probeBestServerUrl(urls?: string[]): Promise<string | null
   const cleanUrls = dedupeNormalizedUrls(urls ?? getClientSyncConfig().urls);
 
   if (cleanUrls.length === 0) {
-    if (isTauriRuntime()) return null;
     const ok = await jsProbeSingleUrl('', 2000);
     return ok ? '' : null;
-  }
-
-  if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const best = await invoke<string | null>('probe_server_urls', { urls: cleanUrls });
-      if (best) {
-        return normalizeServerUrl(best) ?? best;
-      }
-      return null;
-    } catch {
-      // 原生命令不可用时回退至浏览器并发 fetch 测速
-    }
   }
 
   const results = await Promise.all(
@@ -306,63 +289,30 @@ export function buildAuthorizedEventsUrl(): string {
   return `${basePath}?token=${encodeURIComponent(config.token)}`;
 }
 
-/** 获取当前运行平台及原生缓存目录（非 Tauri 环境返回 web）。 */
+/** 获取当前运行平台（纯 Web 模式返回 `{ platform: 'web', cacheDir: null }`）。 */
 export async function getPlatformInfo(): Promise<PlatformInfo> {
-  if (!isTauriRuntime()) {
-    return { platform: 'web', cacheDir: null };
-  }
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<PlatformInfo>('get_platform_info');
-  } catch {
-    return { platform: 'web', cacheDir: null };
-  }
+  return { platform: 'web', cacheDir: null };
 }
 
-/** 在 Tauri 原生端流式缓存原始附件到本地磁盘。 */
+/** 浏览器模式下不写原生磁盘附件缓存，返回 null。 */
 export async function cacheLibraryFile(
-  docId: string,
-  fileName: string,
+  _docId: string,
+  _fileName: string,
 ): Promise<CachedFileInfo | null> {
-  if (!isTauriRuntime()) return null;
-  const config = getClientSyncConfig();
-  const baseUrl = resolveActiveBaseUrl(config);
-  if (!baseUrl) {
-    throw new Error('尚未连接 Linux 主机，无法下载附件');
-  }
-  const { invoke } = await import('@tauri-apps/api/core');
-  const fileUrl = `${baseUrl}/api/library/file/${encodeURIComponent(docId)}`;
-  return await invoke<CachedFileInfo>('cache_library_file', {
-    url: fileUrl,
-    token: config.token,
-    docId,
-    fileName,
-  });
+  return null;
 }
 
-/** 列出 Tauri 原生本地已缓存附件。 */
+/** 浏览器模式下返回空原生缓存列表。 */
 export async function listCachedFiles(): Promise<CachedFileInfo[]> {
-  if (!isTauriRuntime()) return [];
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<CachedFileInfo[]>('list_cached_files');
-  } catch {
-    return [];
-  }
+  return [];
 }
 
-/** 使用系统默认应用打开已缓存附件。 */
-export async function openCachedFile(localPath: string): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('open_cached_file', { localPath });
-  return true;
+/** 浏览器模式下由前端新标签页处理附件预览。 */
+export async function openCachedFile(_localPath: string): Promise<boolean> {
+  return false;
 }
 
-/** 删除 Tauri 本地缓存附件。 */
-export async function removeCachedFile(localPath: string): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('remove_cached_file', { localPath });
-  return true;
+/** 浏览器模式下无原生本地缓存目录。 */
+export async function removeCachedFile(_localPath: string): Promise<boolean> {
+  return false;
 }

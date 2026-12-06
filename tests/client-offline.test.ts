@@ -149,7 +149,7 @@ test('client/api：URL 规范化、配对码编码/解码、离线 QR SVG 生成
   assert.ok(svg.includes('</svg>'));
 });
 
-test('client/api：Tauri 检测、Bearer 注入、多 URL 网络失败自动切换与非 Tauri 降级', async () => {
+test('client/api：Bearer 注入、多 URL 网络失败自动切换与 Web 安全降级', async () => {
   assert.equal(isTauriRuntime(), false);
   assert.deepEqual(await getPlatformInfo(), { platform: 'web', cacheDir: null });
   assert.equal(await cacheLibraryFile('doc1', 'a.pdf'), null);
@@ -160,7 +160,7 @@ test('client/api：Tauri 检测、Bearer 注入、多 URL 网络失败自动切�
   const calls: Array<{ url: string; auth: string | null }> = [];
   await withMockBrowserEnv(
     {
-      tauri: true,
+      hostname: 'app.local',
       fetchImpl: async (input, init) => {
         const url = String(input);
         const headers = new Headers(init?.headers);
@@ -183,7 +183,7 @@ test('client/api：Tauri 检测、Bearer 注入、多 URL 网络失败自动切�
       },
     },
     async ls => {
-      assert.equal(isTauriRuntime(), true);
+      assert.equal(isTauriRuntime(), false);
       saveClientSyncConfig({
         urls: ['http://100.95.0.1:3002', 'http://192.168.1.20:3002'],
         token: 'secret-tok',

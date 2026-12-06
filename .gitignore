@@ -15,13 +15,7 @@ out/
 .idea/
 .vscode/
 
-# 同步数据库、编译产物、打包输出与签名密钥（绝不入库）
+# 同步数据库、编译产物与私有资料（绝不入库）
 data/
-dist-releases/
-.tauri-web-stage/
-src-tauri/target/
-src-tauri/gen/
-*.keystore
-*.jks
 docs/命理资料/02_旧命理资料库/
 mcp-app/dist/

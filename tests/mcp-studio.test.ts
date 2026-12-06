@@ -525,9 +525,9 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
 
     const mcpConfig = JSON.parse(fs.readFileSync(path.join(tmpPluginDir, 'mcp_config.json'), 'utf8'));
     const srvCfg = mcpConfig.mcpServers['ziwei-studio'];
-    assert.equal(srvCfg.command, 'bash');
+    assert.equal(srvCfg.command, 'node');
     assert.deepEqual(srvCfg.args, [
-      '${PLUGIN_ROOT}/bin/ziwei-mcp-server',
+      '${PLUGIN_ROOT}/dist/server.mjs',
       '--data_dir=${PLUGIN_DATA}',
     ]);
     assert.equal(srvCfg.tools.ziwei_open_chart.eager, true);
@@ -538,8 +538,13 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
     const stat = fs.statSync(binPath);
     assert.ok((stat.mode & 0o111) !== 0, 'bin/ziwei-mcp-server must be executable');
 
-    // Actually launch the installed plugin binary from /tmp!
-    const client = new StdioMcpClient('bash', [binPath, `--data_dir=${tmpPluginData}`], '/tmp');
+    // Launch the installed plugin via cross-platform node entrypoint from /tmp!
+    const distServerPath = path.join(tmpPluginDir, 'dist', 'server.mjs');
+    const client = new StdioMcpClient(
+      process.execPath,
+      [distServerPath, `--data_dir=${tmpPluginData}`],
+      '/tmp',
+    );
     try {
       const initRes = await client.request('initialize', {
         protocolVersion: '2024-11-05',
