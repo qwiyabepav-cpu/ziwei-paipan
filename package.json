@@ -12,10 +12,16 @@
     "build:sancai": "python3 scripts/build-sancai-index.py",
     "rebuild:service": "npm run build && systemctl --user restart ziwei-paipan.service",
     "build:tauri:web": "node scripts/build-tauri-web.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ziwei": "tsx scripts/ziwei-cli.ts",
+    "build:atomic-rules": "node scripts/build-atomic-rules.mjs",
+    "build:mcp-app": "node mcp-app/build.mjs",
+    "install:mcp-plugin": "node scripts/install-mcp-plugin.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.27.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@tauri-apps/api": "^2.13.0",
     "clsx": "^2.1.1",
     "framer-motion": "^11.3.0",
