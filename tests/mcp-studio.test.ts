@@ -190,6 +190,7 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
       'ziwei_audit_draft',
       'ziwei_sancai',
       'ziwei_build_dossier',
+      'ziwei_divine',
     ]) {
       assert.ok(toolNames.includes(expected), `missing tool ${expected}`);
     }
@@ -475,6 +476,25 @@ test('stdio MCP server works from /tmp cwd across initialize, resources, tools, 
       arguments: { query: '事业官禄 转型', userFacts: '2022换工作' },
     });
     assert.notEqual(dossierRes.result?.isError, true);
+
+    const xlrRes = await client.request('tools/call', {
+      name: 'ziwei_divine',
+      arguments: { method: 'xiaoliuren', mode: 'numbers', numbers: [1, 2, 2], question: '面试' },
+    });
+    assert.notEqual(xlrRes.result?.isError, true);
+    assert.match(String(((xlrRes.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ?? ''), /速喜/);
+
+    const ycRes = await client.request('tools/call', {
+      name: 'ziwei_chart_action',
+      arguments: {
+        action: 'divine',
+        divineInput: { method: 'iching', mode: 'six_coins', sixCoins: [1, 1, 1, 1, 1, 1], movingLine: 6 },
+      },
+    });
+    assert.notEqual(ycRes.result?.isError, true);
+    const ycSc = ycRes.result?.structuredContent as { divination?: { summary: string } };
+    assert.match(ycSc.divination?.summary ?? '', /乾为天/);
+    assert.match(ycSc.divination?.summary ?? '', /泽天夬/);
     const dossierText = ((dossierRes.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ?? '';
     assert.match(dossierText, /【多流年时间轴与历史事件确定性回溯】/);
     assert.match(dossierText, /【三才人·地确定性档案】/);
@@ -533,6 +553,7 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
     assert.equal(srvCfg.tools.ziwei_open_chart.eager, true);
     assert.equal(srvCfg.tools.ziwei_sancai.eager, true);
     assert.equal(srvCfg.tools.ziwei_build_dossier.eager, true);
+    assert.equal(srvCfg.tools.ziwei_divine.eager, true);
 
     const binPath = path.join(tmpPluginDir, 'bin', 'ziwei-mcp-server');
     const stat = fs.statSync(binPath);

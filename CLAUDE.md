@@ -22,16 +22,18 @@ npm run ziwei -- synastry --birth 1990-05-15 --hour 6 --gender male --b-birth 19
 npm run ziwei -- infer-hour --birth 1990-05-15 --gender male --facts "近视;父亲温和" --all12
 npm run ziwei -- search --q "廉贞化忌" --birth 1990-05-15 --hour 6 --gender male
 npm run ziwei -- audit --birth 1990-05-15 --hour 6 --gender male --draft-file /tmp/reading.md
+npm run ziwei -- xiaoliuren --nums 1,2,2 --question "今日赴约"
+npm run ziwei -- iching --nums 6,4,1 --question "合作前景"
 npm run ziwei -- render-ascii --birth 1990-05-15 --hour 6 --gender male
 npm run ziwei -- render-html --birth 1990-05-15 --hour 6 --gender male --out /tmp/chart.html
 ```
 
 ## MCP Studio 与交互式命盘 App (`mcp-app/`)
 
-- **Stdio MCP Server**：`mcp-app/server.ts`（构建产物 `mcp-app/dist/server.mjs`）提供 8 个工具：
+- **Stdio MCP Server**：`mcp-app/server.ts`（构建产物 `mcp-app/dist/server.mjs`）提供 9 个工具：
   - UI 工具：`ziwei_open_chart`（注册 `ui://ziwei/chart.html` 与 `aux_pane` / `global` 入口，支持公历/农历及 `{}` 空参自动恢复侧边栏活跃会话）
-  - 面板内部动作：`ziwei_chart_action`（`visibility: ["app"]`，处理重算、本地与 Web 同步库导入、三才保存、双盘合参、宫位探查、定生时）
-  - 模型可调工具：`ziwei_sancai`、`ziwei_build_dossier`、`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_search_library`、`ziwei_audit_draft`
+  - 面板内部动作：`ziwei_chart_action`（`visibility: ["app"]`，处理重算、本地与 Web 同步库导入、三才保存、双盘合参、快占、宫位探查、定生时）
+  - 模型可调工具：`ziwei_sancai`、`ziwei_build_dossier`、`ziwei_infer_hour`、`ziwei_synastry`、`ziwei_divine`、`ziwei_search_library`、`ziwei_audit_draft`
 - **交互式前端**：`mcp-app/ui/index.html`、`mcp-app/ui/chart-app.css`、`mcp-app/ui/chart-app.ts`（零外部依赖，CSP `default-src 'none'` 兼容，单文件构建至 `mcp-app/dist/chart.html` `< 500 KB`）。
 - **构建与跨平台一键恢复**：
   - `npm run setup`（依次执行 `npm run build:mcp-app && npm run install:mcp-plugin`，新设备 `git clone` 后运行 `npm install && npm run setup` 即可完成全套恢复）

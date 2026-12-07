@@ -1208,6 +1208,35 @@ button {
   color: #fff;
 }
 
+.div-tabs {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.div-tab {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--bdr-med);
+  background: var(--bg-0);
+  color: var(--tx-2);
+  font-size: 13px;
+}
+
+.div-tab.active {
+  border-color: var(--ac-bdr);
+  background: var(--ac-bg);
+  color: var(--ac-dim);
+  font-weight: 700;
+}
+
+.hex-pre {
+  white-space: pre-wrap;
+  margin: 0;
+  font-family: var(--ui-font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
 .btn-send-ai:hover, .btn-ask:hover {
   filter: brightness(1.06);
 }

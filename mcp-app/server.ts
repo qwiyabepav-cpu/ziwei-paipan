@@ -41,6 +41,12 @@ import {
   toKnowledgeCitations,
 } from '../lib/ziwei/knowledge';
 import { detectPatterns } from '../lib/ziwei/patterns';
+import {
+  castJinQianGua,
+  castXiaoLiuRen,
+  formatJinQianGuaText,
+  formatXiaoLiuRenText,
+} from '../lib/ziwei/divination';
 import { auditReadingDraft } from '../lib/ziwei/redteam-audit';
 import {
   analyzeSancai,
@@ -937,6 +943,18 @@ const SANCAI_PAYLOAD_SCHEMA = z.object({
   notes: z.string().optional(),
 });
 
+const DIVINE_INPUT_SCHEMA = z.object({
+  method: z.enum(['xiaoliuren', 'iching']).describe('起占方式：xiaoliuren(小六壬) | iching(《天纪》易经金钱卦)'),
+  question: z.string().optional().describe('所问具体事项（选填）'),
+  mode: z.string().optional().describe('小六壬: time|numbers；金钱卦: auto|coins|six_coins|numbers'),
+  numbers: z.array(z.number().int()).optional().describe('数字起课/起卦整数数组'),
+  coins: z.array(z.number().int()).optional().describe('三钱六摇手录 6 个 6/7/8/9（初爻至上爻）'),
+  sixCoins: z.array(z.number().int()).optional().describe('倪师六枚铜板 6 个 0(阴背)/1(阳面)（初爻至上爻）'),
+  movingLine: z.number().int().min(1).max(6).optional().describe('动爻位置 1..6（供 six_coins 模式选用）'),
+  solarDate: z.string().optional().describe('小六壬指定公历日期 YYYY-MM-DD'),
+  hourBranch: z.number().int().min(0).max(11).optional().describe('小六壬指定时辰地支 0(子)..11(亥)'),
+});
+
 const CHART_ACTION_INPUT_SCHEMA = z.object({
   action: z.enum([
     'compute',
@@ -949,6 +967,7 @@ const CHART_ACTION_INPUT_SCHEMA = z.object({
     'synastry',
     'inspectPalace',
     'inferHour',
+    'divine',
   ]),
   birth: BIRTH_OBJECT_SCHEMA.extend({
     calendarType: z.enum(['solar', 'lunar']).optional(),
@@ -965,6 +984,7 @@ const CHART_ACTION_INPUT_SCHEMA = z.object({
   profileName: z.string().optional(),
   branch: z.number().int().min(0).max(11).optional(),
   sancai: SANCAI_PAYLOAD_SCHEMA.optional(),
+  divineInput: DIVINE_INPUT_SCHEMA.optional(),
   inferInput: z
     .object({
       year: z.number().int().min(1900).max(2100),
@@ -1457,6 +1477,57 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
                 top3: compactCandidates.slice(0, 3),
                 candidates12: compactCandidates,
                 distinguishingQuestions: result.distinguishingQuestions,
+              },
+            };
+          }
+
+          case 'divine': {
+            if (!args.divineInput) {
+              throw new Error('divine 动作需要 divineInput 参数');
+            }
+            const di = args.divineInput;
+            if (di.method === 'xiaoliuren') {
+              const raw = castXiaoLiuRen({
+                mode: di.mode === 'numbers' ? 'numbers' : 'time',
+                numbers: di.numbers?.length === 3 ? (di.numbers as [number, number, number]) : undefined,
+                solarDate: di.solarDate,
+                hourBranch: di.hourBranch,
+                question: di.question,
+              });
+              const text = formatXiaoLiuRenText(raw);
+              return {
+                content: [{ type: 'text', text }],
+                structuredContent: {
+                  divination: {
+                    method: 'xiaoliuren',
+                    summary: raw.summary,
+                    text,
+                    raw,
+                  },
+                },
+              };
+            }
+            const raw = castJinQianGua({
+              mode:
+                di.mode === 'coins' || di.mode === 'six_coins' || di.mode === 'numbers' || di.mode === 'auto'
+                  ? di.mode
+                  : undefined,
+              coins: di.coins,
+              sixCoins: di.sixCoins,
+              numbers: di.numbers,
+              movingLine: di.movingLine,
+              question: di.question,
+            });
+            const text = formatJinQianGuaText(raw);
+            return {
+              content: [{ type: 'text', text }],
+              structuredContent: {
+                divination: {
+                  method: 'iching',
+                  summary: raw.summary,
+                  text,
+                  raw,
+                },
               },
             };
           }
@@ -2038,6 +2109,71 @@ export function createZiweiMcpServer(argv: string[] = process.argv.slice(2)) {
         return {
           isError: true,
           content: [{ type: 'text', text: `构建极限会诊底稿失败: ${msg}` }],
+        };
+      }
+    },
+  );
+
+  // 9. Model-visible tool: ziwei_divine (XiaoLiuRen + TianJi JinQianGua)
+  server.registerTool(
+    'ziwei_divine',
+    {
+      title: '小六壬与《天纪》易经金钱卦快占',
+      description:
+        '确定性急事快占工具：支持「小六壬」（按当下农历时辰或报 3 个数秒断大安/留连/速喜/赤口/小吉/空亡）与《天纪·人间道》「易经金钱卦」（支持三钱六摇、倪师六枚铜板、手录 6/7/8/9 或先天数起卦，返回本卦/互卦/变卦及《人间道》原典摘要）。',
+      inputSchema: DIVINE_INPUT_SCHEMA,
+    },
+    async args => {
+      try {
+        if (args.method === 'xiaoliuren') {
+          const raw = castXiaoLiuRen({
+            mode: args.mode === 'numbers' ? 'numbers' : 'time',
+            numbers: args.numbers?.length === 3 ? (args.numbers as [number, number, number]) : undefined,
+            solarDate: args.solarDate,
+            hourBranch: args.hourBranch,
+            question: args.question,
+          });
+          const text = formatXiaoLiuRenText(raw);
+          return {
+            content: [{ type: 'text', text }],
+            structuredContent: {
+              method: 'xiaoliuren',
+              summary: raw.summary,
+              text,
+              raw,
+            },
+          };
+        }
+
+        const raw = castJinQianGua({
+          mode:
+            args.mode === 'coins' ||
+            args.mode === 'six_coins' ||
+            args.mode === 'numbers' ||
+            args.mode === 'auto'
+              ? args.mode
+              : undefined,
+          coins: args.coins,
+          sixCoins: args.sixCoins,
+          numbers: args.numbers,
+          movingLine: args.movingLine,
+          question: args.question,
+        });
+        const text = formatJinQianGuaText(raw);
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: {
+            method: 'iching',
+            summary: raw.summary,
+            text,
+            raw,
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `起占失败: ${msg}` }],
         };
       }
     },

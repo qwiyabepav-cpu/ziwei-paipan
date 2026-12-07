@@ -22,6 +22,12 @@ import {
 } from '../lib/ziwei/inference-engine';
 import { formatKnowledgeForPrompt, retrieveKnowledge } from '../lib/ziwei/knowledge';
 import { detectPatterns } from '../lib/ziwei/patterns';
+import {
+  castJinQianGua,
+  castXiaoLiuRen,
+  formatJinQianGuaText,
+  formatXiaoLiuRenText,
+} from '../lib/ziwei/divination';
 import { auditReadingDraft } from '../lib/ziwei/redteam-audit';
 import {
   analyzeSancai,
@@ -969,7 +975,7 @@ function printHelp(subcmd?: string): void {
   npm run ziwei -- <subcommand> [options]
   npx tsx scripts/ziwei-cli.ts <subcommand> [options]
 
-9 个核心子命令:
+9 个核心子命令（含 2 个快占工具）:
   chart        生成命盘、宗师确定性推理底稿与天机道星系断语
   transit      推算大限/流年/流月/流日/流时与三层四化叠宫及多流年轴线
   sancai       天人地三才合参（定生时发旋、阳宅64卦、厨厕吉忌、城市迁徙）
@@ -979,6 +985,8 @@ function printHelp(subcmd?: string): void {
   audit        零Token红队质量审计（6道门禁校验，通过退出0，存在错误退出2）
   render-ascii 终端 4x4 古典方盘渲染（支持 --compact 与多时间视图）
   render-html  生成独立暗金交互式单文件 HTML 命盘
+  xiaoliuren   小六壬急事快占（按当下农历时辰或 --nums n1,n2,n3）
+  iching       《天纪·易经》金钱卦（三钱六摇 / 倪师六枚铜板 / 先天数起卦）
 
 查看子命令详情: npm run ziwei -- <subcommand> --help`;
 
@@ -992,6 +1000,8 @@ function printHelp(subcmd?: string): void {
     audit: `用法: ziwei audit --birth YYYY-MM-DD --hour H --gender male|female (--draft-file PATH | --draft TEXT | --stdin) [--context-file PATH] [--allowed-tags t1,t2] [--strict-citations] [--json]`,
     'render-ascii': `用法: ziwei render-ascii --birth YYYY-MM-DD --hour H --gender male|female [--view mingpan|daxian|liunian|liuyue|liuri|liushi] [--year Y] [--month M] [--date YYYY-MM-DD] [--t-hour H] [--compact]`,
     'render-html': `用法: ziwei render-html --birth YYYY-MM-DD --hour H --gender male|female [--out PATH] [--title TEXT] [--view mingpan|daxian|liunian] [--year Y]`,
+    xiaoliuren: `用法: ziwei xiaoliuren [--question "事项"] [--nums 3,8,12] [--date YYYY-MM-DD --hour <0..11|子..亥>] [--json]`,
+    iching: `用法: ziwei iching [--question "事项"] [--mode auto|coins|six_coins|numbers] [--coins 7,8,9,6,7,8] [--six-coins 1,0,1,1,0,1 --moving 3] [--nums 6,4,1] [--json]`,
   };
 
   console.log(subcmd && subHelps[subcmd] ? subHelps[subcmd] : globalHelp);
@@ -1415,6 +1425,71 @@ export async function runCli(argv: string[]): Promise<number> {
         console.log(`已生成独立交互式 HTML 命盘：${resolved}`);
       } else {
         console.log(html);
+      }
+      return 0;
+    }
+
+    case 'xiaoliuren': {
+      const question = getStrFlag(flags, 'question');
+      const numsRaw = getStrFlag(flags, 'nums');
+      const solarDate = getStrFlag(flags, 'date');
+      const rawHour = getStrFlag(flags, 'hour');
+      const hourBranch = rawHour !== undefined ? parseHourBranch(rawHour) : undefined;
+      let numbers: [number, number, number] | undefined;
+      if (numsRaw) {
+        const parsed = numsRaw
+          .split(/[,，\s]+/)
+          .filter(Boolean)
+          .map(Number);
+        if (parsed.length !== 3) {
+          throw new Error('--nums 须传 3 个正整数，例如 --nums 3,8,12');
+        }
+        numbers = parsed as [number, number, number];
+      }
+      const res = castXiaoLiuRen({
+        mode: numbers ? 'numbers' : 'time',
+        numbers,
+        solarDate,
+        hourBranch,
+        question,
+      });
+      if (isJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(formatXiaoLiuRenText(res));
+      }
+      return 0;
+    }
+
+    case 'iching': {
+      const question = getStrFlag(flags, 'question');
+      const modeRaw = getStrFlag(flags, 'mode');
+      const parseIntList = (raw?: string) =>
+        raw
+          ? raw
+              .split(/[,，\s]+/)
+              .filter(Boolean)
+              .map(Number)
+          : undefined;
+      const coins = parseIntList(getStrFlag(flags, 'coins'));
+      const sixCoins = parseIntList(getStrFlag(flags, 'six-coins'));
+      const numbers = parseIntList(getStrFlag(flags, 'nums'));
+      const movingLine = parseIntFlag(flags, 'moving');
+      const res = castJinQianGua({
+        mode:
+          modeRaw === 'coins' || modeRaw === 'six_coins' || modeRaw === 'numbers' || modeRaw === 'auto'
+            ? modeRaw
+            : undefined,
+        coins,
+        sixCoins,
+        numbers,
+        movingLine,
+        question,
+      });
+      if (isJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(formatJinQianGuaText(res));
       }
       return 0;
     }

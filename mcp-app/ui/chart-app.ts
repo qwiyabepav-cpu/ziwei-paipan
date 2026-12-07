@@ -202,6 +202,8 @@ const state: {
   palaceInspectionHtml: string;
   themeOverride: 'light' | 'dark' | null;
   lastSynastry: SynastryPreview | null;
+  activeDivTab: 'xiaoliuren' | 'iching';
+  lastDivine: { method: string; text: string; summary: string } | null;
   aiMode: 'normal' | 'extreme';
   selectedTopic: string;
   selectedTopicShort: string;
@@ -214,6 +216,8 @@ const state: {
   palaceInspectionHtml: '',
   themeOverride: null,
   lastSynastry: null,
+  activeDivTab: 'xiaoliuren',
+  lastDivine: null,
   aiMode: 'normal',
   selectedTopic: '全盘',
   selectedTopicShort: '全盘',
@@ -266,6 +270,7 @@ function syncAiModeUi() {
 
   $('btn-ask-sancai').textContent = isExtreme ? '🔥 极限三才精批' : '发给 AI 三才精批';
   $('btn-ask-synastry').textContent = isExtreme ? '🔥 极限精批双盘' : '发给 AI 精批双盘';
+  $('btn-ask-divine').textContent = isExtreme ? '🔥 极限精断此卦' : '发给 AI 精断';
 }
 
 function formatLunarMonth(month: number, isLeap: boolean): string {
@@ -1089,7 +1094,7 @@ function wireDomEvents() {
     $('sample-banner').classList.toggle('hidden', !isDefault || formOpen);
   };
 
-  const ALL_DRAWERS = ['drawer-form', 'drawer-infer', 'drawer-sancai', 'drawer-synastry', 'drawer-profiles', 'drawer-help'];
+  const ALL_DRAWERS = ['drawer-form', 'drawer-infer', 'drawer-sancai', 'drawer-synastry', 'drawer-divine', 'drawer-profiles', 'drawer-help'];
   const closeMoreMenu = () => {
     $('more-menu').classList.add('hidden');
     $('btn-toggle-more').setAttribute('aria-expanded', 'false');
@@ -1176,6 +1181,7 @@ function wireDomEvents() {
   $('btn-toggle-infer').addEventListener('click', () => toggleDrawer('drawer-infer'));
   $('btn-toggle-sancai').addEventListener('click', () => toggleDrawer('drawer-sancai'));
   $('btn-toggle-synastry').addEventListener('click', () => toggleDrawer('drawer-synastry'));
+  $('btn-toggle-divine').addEventListener('click', () => toggleDrawer('drawer-divine'));
   $('btn-toggle-profiles').addEventListener('click', () => toggleDrawer('drawer-profiles'));
   $('btn-toggle-help').addEventListener('click', () => toggleDrawer('drawer-help'));
 
@@ -1402,6 +1408,115 @@ function wireDomEvents() {
     await callServerAction({ action: 'compute', birth, viewState: readViewState() });
     $('drawer-infer').classList.add('hidden');
     showToast(`已切换至 ${BRANCHES[birth.hour]}时命盘`);
+  });
+
+  $('div-tabs').addEventListener('click', e => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-div-tab]');
+    if (!btn) return;
+    const tab = btn.dataset.divTab === 'iching' ? 'iching' : 'xiaoliuren';
+    state.activeDivTab = tab;
+    document.querySelectorAll<HTMLButtonElement>('#div-tabs .div-tab').forEach(b => {
+      const isAct = b.dataset.divTab === tab;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    $('div-panel-xlr').classList.toggle('hidden', tab !== 'xiaoliuren');
+    $('div-panel-yc').classList.toggle('hidden', tab !== 'iching');
+  });
+
+  $('div-xlr-mode').addEventListener('change', () => {
+    const mode = ($('div-xlr-mode') as HTMLSelectElement).value;
+    $('div-xlr-nums-wrap').classList.toggle('hidden', mode !== 'numbers');
+  });
+
+  $('div-yc-mode').addEventListener('change', () => {
+    const mode = ($('div-yc-mode') as HTMLSelectElement).value;
+    const inputWrap = $('div-yc-input-wrap');
+    const movingWrap = $('div-yc-moving-wrap');
+    const lbl = $('div-yc-input-label');
+    const inp = $('div-yc-input') as HTMLInputElement;
+    if (mode === 'auto') {
+      inputWrap.classList.add('hidden');
+      movingWrap.classList.add('hidden');
+    } else if (mode === 'six_coins') {
+      inputWrap.classList.remove('hidden');
+      movingWrap.classList.remove('hidden');
+      lbl.textContent = '六枚铜板序列（初至上爻 6 个 0或1）';
+      inp.placeholder = '例：1,0,1,1,0,1（1人头阳 / 0背面阴）';
+    } else if (mode === 'coins') {
+      inputWrap.classList.remove('hidden');
+      movingWrap.classList.add('hidden');
+      lbl.textContent = '六爻数值（初至上爻 6 个 6/7/8/9）';
+      inp.placeholder = '例：7,8,9,6,7,8';
+    } else {
+      inputWrap.classList.remove('hidden');
+      movingWrap.classList.add('hidden');
+      lbl.textContent = '报数（2或3个正整数：上卦数, 下卦数, 可选动爻）';
+      inp.placeholder = '例：6, 4, 1';
+    }
+  });
+
+  $('btn-run-divine').addEventListener('click', async () => {
+    const out = $('divine-results');
+    const question = ($('div-question') as HTMLInputElement).value.trim() || undefined;
+    const parseInts = (raw: string) =>
+      raw
+        .split(/[,，\s]+/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(Number);
+
+    try {
+      let divineInput: Record<string, unknown>;
+      if (state.activeDivTab === 'xiaoliuren') {
+        const mode = ($('div-xlr-mode') as HTMLSelectElement).value;
+        divineInput = {
+          method: 'xiaoliuren',
+          mode,
+          ...(question ? { question } : {}),
+          ...(mode === 'numbers' ? { numbers: parseInts(($('div-xlr-nums') as HTMLInputElement).value) } : {}),
+        };
+      } else {
+        const mode = ($('div-yc-mode') as HTMLSelectElement).value;
+        const rawVals = parseInts(($('div-yc-input') as HTMLInputElement).value);
+        const movingRaw = ($('div-yc-moving') as HTMLSelectElement).value;
+        divineInput = {
+          method: 'iching',
+          mode,
+          ...(question ? { question } : {}),
+          ...(mode === 'six_coins' ? { sixCoins: rawVals } : {}),
+          ...(mode === 'six_coins' && movingRaw ? { movingLine: Number(movingRaw) } : {}),
+          ...(mode === 'coins' ? { coins: rawVals } : {}),
+          ...(mode === 'numbers' ? { numbers: rawVals } : {}),
+        };
+      }
+
+      const res = await app.callServerTool({
+        name: 'ziwei_chart_action',
+        arguments: { action: 'divine', divineInput },
+      });
+      if (res.isError) {
+        const txt = res.content?.find(c => c.type === 'text');
+        throw new Error(txt && 'text' in txt ? txt.text : '起占失败');
+      }
+      const sc = res.structuredContent as {
+        divination?: { method: string; summary: string; text: string };
+      } | undefined;
+      if (!sc?.divination) throw new Error('未返回占断结果');
+      state.lastDivine = sc.divination;
+      out.innerHTML = `<div class="insp-block"><div class="insp-block-title">${esc(sc.divination.summary)}</div><pre class="hex-pre">${esc(sc.divination.text)}</pre></div>`;
+      $('btn-ask-divine').classList.remove('hidden');
+    } catch (err) {
+      out.innerHTML = `<div class="profile-meta">起占失败：${esc(err instanceof Error ? err.message : String(err))}</div>`;
+    }
+  });
+
+  $('btn-ask-divine').addEventListener('click', async () => {
+    if (!state.lastDivine) return;
+    await dispatchAiPrompt(
+      '请根据上方同步的确定性【急事快占底稿】直接拍板断吉凶（先说成或不成、主要阻碍/贵人在哪、当下立刻该做什么与绝对别碰什么，结合本命盘当下气运互参，禁用空洞套话）。',
+      { extraContext: `【急事快占确定性底稿】\n${state.lastDivine.text}` },
+    );
   });
 
   $('view-tabs').addEventListener('click', async e => {

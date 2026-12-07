@@ -130,6 +130,7 @@ export async function installMcpPlugin(argv = process.argv.slice(2)) {
           ziwei_audit_draft: { eager: true },
           ziwei_sancai: { eager: true },
           ziwei_build_dossier: { eager: true },
+          ziwei_divine: { eager: true },
         },
       },
     },

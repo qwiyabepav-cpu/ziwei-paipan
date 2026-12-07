@@ -32,6 +32,7 @@
             <button type="button" id="btn-toggle-infer" class="more-item" role="menuitem">定生时（12 盘推演）</button>
             <button type="button" id="btn-toggle-sancai" class="more-item" role="menuitem">三才档案（人 · 地）</button>
             <button type="button" id="btn-toggle-synastry" class="more-item" role="menuitem">双盘合参</button>
+            <button type="button" id="btn-toggle-divine" class="more-item" role="menuitem">快占（小六壬 · 金钱卦）</button>
             <div class="more-divider" role="separator"></div>
             <button type="button" id="btn-copy-chart" class="more-item" role="menuitem">复制完整盘面</button>
             <button type="button" id="btn-toggle-scale" class="more-item" role="menuitem">字号 · 标准</button>
@@ -332,6 +333,69 @@
         </div>
       </div>
       <div id="synastry-results" class="infer-results"></div>
+    </section>
+
+    <!-- 急事快占抽屉（小六壬 + 《天纪》易经金钱卦） -->
+    <section id="drawer-divine" class="drawer hidden">
+      <div class="drawer-head">
+        <strong>急事快占（小六壬 · 《天纪》易经金钱卦）</strong>
+        <button type="button" class="btn-close" data-close="drawer-divine">×</button>
+      </div>
+      <div class="div-tabs" id="div-tabs" role="tablist">
+        <button type="button" class="div-tab active" data-div-tab="xiaoliuren" role="tab" aria-selected="true">小六壬</button>
+        <button type="button" class="div-tab" data-div-tab="iching" role="tab" aria-selected="false">易经金钱卦</button>
+      </div>
+      <div class="form-grid" style="margin-top:10px;">
+        <label class="field field-wide">
+          <span>所问之事（选填）</span>
+          <input type="text" id="div-question" placeholder="例：明天面试顺不顺 / 这单合作能成吗" maxlength="80" />
+        </label>
+      </div>
+      <div id="div-panel-xlr" class="form-grid" style="margin-top:8px;">
+        <label class="field field-wide">
+          <span>起课方式</span>
+          <select id="div-xlr-mode">
+            <option value="time">按此刻农历时间起课（即刻速断）</option>
+            <option value="numbers">报三个正整数起课（心中随机想 3 个数）</option>
+          </select>
+        </label>
+        <label class="field field-wide hidden" id="div-xlr-nums-wrap">
+          <span>三个正整数（逗号或空格隔开）</span>
+          <input type="text" id="div-xlr-nums" placeholder="例：3, 8, 12" />
+        </label>
+      </div>
+      <div id="div-panel-yc" class="form-grid hidden" style="margin-top:8px;">
+        <label class="field field-wide">
+          <span>起卦方式</span>
+          <select id="div-yc-mode">
+            <option value="auto">一键起卦 · 三钱六摇（默念所问即刻摇卦）</option>
+            <option value="six_coins">倪师六枚铜板 · 一次定卦（初至上爻 1阳0阴）</option>
+            <option value="coins">手录三枚铜钱六爻值（初至上爻 6/7/8/9）</option>
+            <option value="numbers">报数起卦（2或3个正整数：上卦, 下卦, 动爻）</option>
+          </select>
+        </label>
+        <label class="field field-wide hidden" id="div-yc-input-wrap">
+          <span id="div-yc-input-label">输入数值</span>
+          <input type="text" id="div-yc-input" placeholder="" />
+        </label>
+        <label class="field hidden" id="div-yc-moving-wrap">
+          <span>动爻（六枚铜板选填）</span>
+          <select id="div-yc-moving">
+            <option value="">六爻静卦（无动爻）</option>
+            <option value="1">初爻动</option>
+            <option value="2">二爻动</option>
+            <option value="3">三爻动</option>
+            <option value="4">四爻动</option>
+            <option value="5">五爻动</option>
+            <option value="6">上爻动</option>
+          </select>
+        </label>
+      </div>
+      <div class="form-actions" style="margin-top:10px;">
+        <button type="button" id="btn-run-divine" class="btn-primary">立即起卦</button>
+        <button type="button" id="btn-ask-divine" class="btn-secondary hidden">发给 AI 精断</button>
+      </div>
+      <div id="divine-results" class="infer-results"></div>
     </section>
 
     <!-- 已保存档案抽屉 -->

@@ -34,8 +34,8 @@ npm run ziwei -- render-ascii --birth 1990-05-15 --hour 6 --gender male
 | 模块 | 职责与能力 |
 | :--- | :--- |
 | `lib/ziwei/` | 正宗《天机道》三合派六档口径（`庙/旺/平/闲/陷/地`、默认不做经度/真太阳时校正）核心排盘、三层叠化、100 星系专条、832 条零幻觉原子规则、6 门禁红队审计与双盘合参 / 三才八卦诊断 |
-| `mcp-app/` | 零外部依赖的单文件 4×4 交互式方盘（CSP `default-src 'none'`）+ 跨平台 `node` Stdio MCP Server（8 个工具），支持本地 + SQLite 档案库、三才与极简 `普通 / 🔥 极限` 发送控制 |
-| `scripts/ziwei-cli.ts` | 9 合 1 零 API 命令行工具（`chart` / `transit` / `sancai` / `synastry` / `infer-hour` / `search` / `audit` / `render-ascii` / `render-html`） |
+| `mcp-app/` | 零外部依赖的单文件 4×4 交互式方盘（CSP `default-src 'none'`）+ 跨平台 `node` Stdio MCP Server（9 个工具，含快占），支持本地 + SQLite 档案库、三才、双盘合参、小六壬/《易经》金钱卦与极简 `普通 / 🔥 极限` 发送控制 |
+| `scripts/ziwei-cli.ts` | 11 合 1 零 API 命令行工具（`chart` / `transit` / `sancai` / `synastry` / `infer-hour` / `xiaoliuren` / `iching` / `search` / `audit` / `render-ascii` / `render-html`） |
 | `AGENTS.md` & `CLAUDE.md` | 跨 Agent 通用解盘规程与极限模式三路并行 + 独立红队审计协议（详见 [.agents/skills/ziwei-master/SKILL.md](./.agents/skills/ziwei-master/SKILL.md)） |
 | `app/` & `components/` | 可选本地 Next.js 15 + SQLite Web 控制台（`npm run build && npm run start`），复制 `.env.example` 为 `.env.local` 即可启用 Web API 解读 |
 
