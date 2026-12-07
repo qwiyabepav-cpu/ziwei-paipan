@@ -23,6 +23,10 @@ import {
 import { retrieveKnowledge } from '../lib/ziwei/knowledge';
 import { retrieveSancaiKnowledge } from '../lib/ziwei/sancai-knowledge';
 
+// Shared 2-vCPU CI runners run test files in parallel; scale wall-clock ceilings on CI
+// while preserving strict sub-millisecond assertions locally.
+const CI_TIMING_SCALE = process.env.CI ? 5 : 1;
+
 function buildSyntheticChunks(count = 11137): StoredLibraryChunk[] {
   const stars = ['紫微', '天机', '太阳', '武曲', '天同', '廉贞', '天府', '太阴', '贪狼', '巨门', '天相', '天梁', '七杀', '破军'];
   const palaces = ['命宫', '夫妻宫', '财帛宫', '官禄宫', '疾厄宫', '迁移宫', '田宅宫', '福德宫', '父母宫', '兄弟宫', '子女宫', '交友宫'];
@@ -196,7 +200,8 @@ test('retrieveKnowledge：快速倒排索引与线性基线 100% 等价且热缓
     `[bench:knowledge] equivalence=${(eqRatio * 100).toFixed(2)}% (${totalOverlap}/${totalBaseline}), avgWarmMs=${avgWarmMs.toFixed(4)}ms`,
   );
   assert.ok(eqRatio >= 0.95, `retrieveKnowledge 等价度应 >= 95%，实际 ${(eqRatio * 100).toFixed(2)}%`);
-  assert.ok(avgWarmMs < 0.05, `retrieveKnowledge 热缓存均值应 < 0.05ms，实际 ${avgWarmMs.toFixed(4)}ms`);
+  const maxWarmMs = 0.05 * CI_TIMING_SCALE;
+  assert.ok(avgWarmMs < maxWarmMs, `retrieveKnowledge 热缓存均值应 < ${maxWarmMs}ms，实际 ${avgWarmMs.toFixed(4)}ms`);
 });
 
 test('retrieveSancaiKnowledge：快速倒排索引与线性基线 >= 95% 等价且热缓存 < 0.05ms', () => {
@@ -248,7 +253,8 @@ test('retrieveSancaiKnowledge：快速倒排索引与线性基线 >= 95% 等价�
     `[bench:sancai] equivalence=${(eqRatio * 100).toFixed(2)}% (${totalOverlap}/${totalBaseline}), avgWarmMs=${avgWarmMs.toFixed(4)}ms`,
   );
   assert.ok(eqRatio >= 0.95, `retrieveSancaiKnowledge 等价度应 >= 95%，实际 ${(eqRatio * 100).toFixed(2)}%`);
-  assert.ok(avgWarmMs < 0.05, `retrieveSancaiKnowledge 热缓存均值应 < 0.05ms，实际 ${avgWarmMs.toFixed(4)}ms`);
+  const maxSancaiWarmMs = 0.05 * CI_TIMING_SCALE;
+  assert.ok(avgWarmMs < maxSancaiWarmMs, `retrieveSancaiKnowledge 热缓存均值应 < ${maxSancaiWarmMs}ms，实际 ${avgWarmMs.toFixed(4)}ms`);
 });
 
 test('atomic-rules：>= 300 条零幻觉确定性规则、真实出处校验与 < 0.5ms 索引匹配', () => {
@@ -292,8 +298,10 @@ test('atomic-rules：>= 300 条零幻觉确定性规则、真实出处校验与 
   console.info(
     `[bench:atomic-rules] count=${ATOMIC_RULES.length}, novelAvgMs=${novelAvgMs.toFixed(4)}ms, warmAvgMs=${warmAvgMs.toFixed(4)}ms`,
   );
-  assert.ok(novelAvgMs < 0.5, `matchAtomicRules 新查询匹配应 < 0.5ms，实际 ${novelAvgMs.toFixed(4)}ms`);
-  assert.ok(warmAvgMs < 0.05, `matchAtomicRules 热缓存应 < 0.05ms，实际 ${warmAvgMs.toFixed(4)}ms`);
+  const maxAtomicNovelMs = 0.5 * CI_TIMING_SCALE;
+  const maxAtomicWarmMs = 0.05 * CI_TIMING_SCALE;
+  assert.ok(novelAvgMs < maxAtomicNovelMs, `matchAtomicRules 新查询匹配应 < ${maxAtomicNovelMs}ms，实际 ${novelAvgMs.toFixed(4)}ms`);
+  assert.ok(warmAvgMs < maxAtomicWarmMs, `matchAtomicRules 热缓存应 < ${maxAtomicWarmMs}ms，实际 ${warmAvgMs.toFixed(4)}ms`);
 
   // Verify offline distiller CLI --help & --dry-run do not hit network
   const helpOut = execFileSync(process.execPath, ['scripts/distill-atomic-rules.mjs', '--help'], {
@@ -491,8 +499,11 @@ test('retrieveDynamicLibrarySnippets：11,137+ 分块倒排检索 >= 95% 等价�
 
     assert.ok(chunks.length >= 11137);
     assert.ok(eqRatio >= 0.95, `动态库检索等价度应 >= 95%，实际 ${(eqRatio * 100).toFixed(2)}%`);
-    assert.ok(avgNovelMs < 1.0, `冷新查询平均延迟应 < 1.0ms，实际 ${avgNovelMs.toFixed(3)}ms`);
-    assert.ok(avgWarmMs < 0.05, `热缓存平均延迟应 < 0.05ms，实际 ${avgWarmMs.toFixed(4)}ms`);
+    const maxLibNovelMs = 1.0 * CI_TIMING_SCALE;
+    const maxLibWarmMs = 0.05 * CI_TIMING_SCALE;
+    assert.ok(avgNovelMs < avgLinearMs, `冷新查询 (${avgNovelMs.toFixed(3)}ms) 应快于线性扫描 (${avgLinearMs.toFixed(2)}ms)`);
+    assert.ok(avgNovelMs < maxLibNovelMs, `冷新查询平均延迟应 < ${maxLibNovelMs}ms，实际 ${avgNovelMs.toFixed(3)}ms`);
+    assert.ok(avgWarmMs < maxLibWarmMs, `热缓存平均延迟应 < ${maxLibWarmMs}ms，实际 ${avgWarmMs.toFixed(4)}ms`);
 
     // Version bump must automatically invalidate GlobalChunkCacheState + LRU cache
     adapter.bumpLibraryVersion();
