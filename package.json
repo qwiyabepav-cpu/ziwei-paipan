@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-force-exit tests/*.test.ts",
     "build:knowledge": "node scripts/build-knowledge-index.mjs",
     "build:sancai": "python3 scripts/build-sancai-index.py",
     "rebuild:service": "npm run build && systemctl --user restart ziwei-paipan.service",

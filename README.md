@@ -22,9 +22,9 @@ npm install && npm run setup
 - **任意命令行 / 云端 Agent（Claude Code / Codex / SSH / 云端环境）**：通过仓库根目录 [.mcp.json](./.mcp.json) 自动挂载 MCP，或直接调用零 API CLI：
 
 ```bash
-npm run ziwei -- chart --birth 2003-06-08 --hour 5 --gender male
-npm run ziwei -- transit --birth 2003-06-08 --hour 5 --gender male --view liunian --year 2026
-npm run ziwei -- render-ascii --birth 2003-06-08 --hour 5 --gender male
+npm run ziwei -- chart --birth 1990-05-15 --hour 6 --gender male
+npm run ziwei -- transit --birth 1990-05-15 --hour 6 --gender male --view liunian --year 2026
+npm run ziwei -- render-ascii --birth 1990-05-15 --hour 6 --gender male
 ```
 
 ---
