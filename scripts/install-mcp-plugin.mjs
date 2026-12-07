@@ -42,10 +42,30 @@ const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="12
 
 export async function installMcpPlugin(argv = process.argv.slice(2)) {
   const targetArg = parseArg(argv, 'target');
+  const dataDirArg = parseArg(argv, 'data-dir');
   const rebuild = hasFlag(argv, 'rebuild');
   const targetDir = targetArg
     ? path.resolve(targetArg)
     : path.join(os.homedir(), '.gemini', 'config', 'plugins', 'ziwei-master');
+  const persistentDataDir = dataDirArg
+    ? path.resolve(dataDirArg)
+    : path.join(os.homedir(), '.config', 'ziwei-paipan', 'mcp-data');
+
+  fs.mkdirSync(persistentDataDir, { recursive: true });
+  if (!targetArg && !dataDirArg) {
+    const newProfilesPath = path.join(persistentDataDir, 'profiles.json');
+    const legacyProfilesPath = path.join(
+      os.homedir(),
+      '.gemini',
+      'antigravity',
+      'plugin_data',
+      'ziwei-master',
+      'profiles.json',
+    );
+    if (!fs.existsSync(newProfilesPath) && fs.existsSync(legacyProfilesPath)) {
+      fs.copyFileSync(legacyProfilesPath, newProfilesPath);
+    }
+  }
 
   const distDir = path.join(repoRoot, 'mcp-app', 'dist');
   const distServer = path.join(distDir, 'server.mjs');
@@ -120,7 +140,7 @@ export async function installMcpPlugin(argv = process.argv.slice(2)) {
     mcpServers: {
       'ziwei-studio': {
         command: 'node',
-        args: ['${PLUGIN_ROOT}/dist/server.mjs', '--data_dir=${PLUGIN_DATA}'],
+        args: ['${PLUGIN_ROOT}/dist/server.mjs', `--data_dir=${persistentDataDir}`],
         ...(Object.keys(envConfig).length > 0 ? { env: envConfig } : {}),
         tools: {
           ziwei_open_chart: { eager: true },
@@ -141,7 +161,7 @@ export async function installMcpPlugin(argv = process.argv.slice(2)) {
     'utf8',
   );
 
-  return { targetDir, binScriptPath };
+  return { targetDir, binScriptPath, dataDir: persistentDataDir };
 }
 
 const isMain =

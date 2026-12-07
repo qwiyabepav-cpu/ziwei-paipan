@@ -520,10 +520,14 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
   const tmpPluginData = fs.mkdtempSync(path.join(os.tmpdir(), 'ziwei-plugin-data-'));
 
   try {
-    execFileSync(process.execPath, [INSTALL_SCRIPT, '--target', tmpPluginDir], {
-      cwd: REPO_ROOT,
-      stdio: 'pipe',
-    });
+    execFileSync(
+      process.execPath,
+      [INSTALL_SCRIPT, '--target', tmpPluginDir, '--data-dir', tmpPluginData],
+      {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+      },
+    );
 
     const expectedFiles = [
       'plugin.json',
@@ -548,7 +552,7 @@ test('install-mcp-plugin.mjs installs complete plugin bundle and runnable bin la
     assert.equal(srvCfg.command, 'node');
     assert.deepEqual(srvCfg.args, [
       '${PLUGIN_ROOT}/dist/server.mjs',
-      '--data_dir=${PLUGIN_DATA}',
+      `--data_dir=${tmpPluginData}`,
     ]);
     assert.equal(srvCfg.tools.ziwei_open_chart.eager, true);
     assert.equal(srvCfg.tools.ziwei_sancai.eager, true);
